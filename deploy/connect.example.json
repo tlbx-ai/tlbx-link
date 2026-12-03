@@ -1,0 +1,14 @@
+{
+  "envVars": {
+    "ASPNETCORE_ENVIRONMENT": "Production",
+    "ASPNETCORE_URLS": "http://127.0.0.1:5017",
+    "Connect__PublicOrigin": "https://link.example.com",
+    "Connect__WorkspaceOrigin": "https://workspace.link.example.com",
+    "Connect__PreviewOrigin": "https://preview.link.example.com",
+    "Connect__DataDirectory": "/var/lib/tlbx-link",
+    "Connect__StunUrls__0": "stun:link.example.com:3478",
+    "Connect__TurnUrls__0": "turn:link.example.com:3478?transport=udp",
+    "Connect__TurnUrls__1": "turns:link.example.com:5349?transport=tcp",
+    "Connect__TurnSecret": "replace-with-at-least-32-random-characters"
+  }
+}

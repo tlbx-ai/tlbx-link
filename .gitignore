@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/TestResults/
+.artifacts/
+.dev/
+/data/
+**/data/keys/
+*.user
+*.db*
+secrets.env
+.tlbx/

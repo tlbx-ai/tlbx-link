@@ -1,0 +1,11 @@
+<Project>
+  <Target Name="ReadConnectVersion" BeforeTargets="GetAssemblyVersion">
+    <ReadLinesFromFile File="$(MSBuildThisFileDirectory)version.json"><Output TaskParameter="Lines" PropertyName="ConnectVersionJson" /></ReadLinesFromFile>
+    <PropertyGroup>
+      <Version>$([System.Text.RegularExpressions.Regex]::Match('$(ConnectVersionJson)', '&quot;version&quot;\s*:\s*&quot;([^&quot;]+)&quot;').Groups[1].Value)</Version>
+      <AssemblyVersion>$(Version)</AssemblyVersion>
+      <FileVersion>$(Version)</FileVersion>
+      <InformationalVersion>$(Version)</InformationalVersion>
+    </PropertyGroup>
+  </Target>
+</Project>

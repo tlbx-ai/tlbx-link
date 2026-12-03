@@ -1,0 +1,170 @@
+function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
+const CACHE = 'tlbx-connect-shell-v44';
+const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
+const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
+const STARTUP_ASSETS = {
+  '/js/terminal.min.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/js/dom-capture.min.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/pdf/viewer.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/css/app.css': { destination: 'style', mime: /^text\/css$/ },
+  '/css/xterm.css': { destination: 'style', mime: /^text\/css$/ },
+  '/css/boards.css': { destination: 'style', mime: /^text\/css$/ },
+};
+const SHELL = ['/', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js', '/__connect/link-crypto.js', '/__connect/app.css', '/__connect/icon.svg', '/__connect/icon.png', '/__connect/tlbx-mark.svg', '/workspace.html', '/__connect/workspace.js', '/__connect/workspace.css', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/manifest.webmanifest'];
+const MODULES = ['/__connect/timings.js', '/__connect/viewport.js', '/__connect/link-crypto.js', '/__connect/start.js', '/__connect/workspace.js', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js'];
+MODULES.push('/__connect/links.js', '/__connect/launch.js');
+SHELL.push('/__connect/start.js', ...MODULES.map(path => path + '?v=43'));
+const TRUSTED_DOCUMENTS = new Set(['/', '/index.html', '/login.html', '/trust', '/trust.html', '/web-preview-popup.html', '/pdf/index.html']);
+self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))).then(() => self.skipWaiting())); });
+self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('tlbx-connect-shell-') && key !== CACHE).map(key => caches.delete(key))))])); });
+function connectionFromUrl(value) {
+  try { const url = new URL(value); if (url.origin !== self.location.origin) return null; const match = /^\/remote\/([A-Za-z0-9_-]{16,128})(?:\/|$)/.exec(url.pathname); if (match) return match[1]; if (url.pathname === '/workspace.html') return url.searchParams.get('connectionId'); } catch {}
+  return null;
+}
+const brokerLookups = new Map();
+function findBroker(connectionId) {
+  let pending = brokerLookups.get(connectionId);
+  if (!pending) {
+    pending = self.clients.matchAll({ type: 'window', includeUncontrolled: false }).then(clients =>
+      clients.find(client => {
+        const url = new URL(client.url);
+        return url.origin === self.location.origin && url.pathname === '/workspace.html' && url.searchParams.get('connectionId') === connectionId;
+      })).finally(() => brokerLookups.delete(connectionId));
+    brokerLookups.set(connectionId, pending);
+  }
+  return pending;
+}
+function startupAsset(request, path, client, connectionId, broker) {
+  const separator = path.indexOf('?');
+  if (separator < 0) return null;
+  const pathname = path.slice(0, separator);
+  const version = /^\?v=([a-f0-9]{12})$/.exec(path.slice(separator))?.[1];
+  let asset = Object.hasOwn(STARTUP_ASSETS, pathname) ? STARTUP_ASSETS[pathname] : null;
+  if (!asset && /^\/fonts\/[A-Za-z0-9._-]+\.woff2$/.test(pathname)) asset = { destination: 'font', mime: /^font\/woff2$/ };
+  else if (!asset && /^\/locales\/[a-z]{2}\.json$/.test(pathname)) asset = { destination: '', mime: /^application\/json$/ };
+  if (!version || !asset || request.method !== 'GET' || request.destination !== asset.destination ||
+      ['range', 'if-range', 'if-match', 'if-none-match', 'if-modified-since', 'if-unmodified-since'].some(name => request.headers.has(name))) return null;
+  const clientPath = client && new URL(client.url);
+  const root = `/remote/${connectionId}/`;
+  if (clientPath?.origin !== self.location.origin || (clientPath.pathname !== root && clientPath.pathname !== root + 'index.html')) return null;
+  const deviceId = new URL(broker.url).searchParams.get('deviceId');
+  if (!/^[a-f0-9]{32}$/.test(deviceId || '')) return null;
+  // A single slot per asset and host. The fingerprint comes from the freshly loaded native document.
+  return { key: `${self.location.origin}/__connect/workspace-assets/${deviceId}${pathname}`, version, mime: asset.mime };
+}
+function isAssetValidator(value) {
+  return /^(?:W\/)?"[\x21\x23-\x7e]{1,128}"$/.test(value || '');
+}
+self.addEventListener('message', event => {
+  if (event.data?.type !== 'connect-register' || event.ports.length !== 1 || !event.source?.url) return;
+  event.waitUntil((async () => {
+    const url = new URL(event.source.url), match = /^\/remote\/([A-Za-z0-9_-]{16,128})(\/.*)?$/.exec(url.pathname);
+    if (url.origin !== self.location.origin || !match || match[1] !== event.data.connectionId || !TRUSTED_DOCUMENTS.has(match[2] || '/')) return;
+    const broker = await findBroker(match[1]);
+    broker?.postMessage({ type:'connect-register',connectionId:match[1],documentUrl:url.href }, [event.ports[0]]);
+  })());
+});
+async function remoteFetch(event) {
+  const request = event.request, url = new URL(request.url);
+  const clientId = event.clientId || event.replacesClientId;
+  const client = clientId ? await self.clients.get(clientId) : null;
+  const sourceConnection = connectionFromUrl(client?.url) || connectionFromUrl(request.referrer);
+  const pathMatch = /^\/remote\/([A-Za-z0-9_-]{16,128})(\/.*)?$/.exec(url.pathname);
+  const connectionId = pathMatch?.[1] || sourceConnection;
+  if (!connectionId) return fetch(new Request(request, { cache: 'no-cache' })).catch(async error => { if (request.method === 'GET') { const cached = await caches.match(request.mode === 'navigate' ? '/' : request); if (cached) return cached; } throw error; });
+  if (sourceConnection && sourceConnection !== connectionId) return new Response('Workspace boundary violation', { status: 403 });
+  const broker = await findBroker(connectionId);
+  if (!broker) return new Response('Arbeitsplatz nicht verbunden. Öffne den Rechner erneut in Link.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  if (request.mode === 'navigate' && !pathMatch) return Response.redirect(`${self.location.origin}/remote/${connectionId}${url.pathname}${url.search}`, 302);
+  const path = `${pathMatch ? pathMatch[2] || '/' : url.pathname}${url.search}`;
+  const asset = startupAsset(request, path, client, connectionId, broker);
+  let assetCache, cachedAsset;
+  if (asset) {
+    try {
+      assetCache = await caches.open(WORKSPACE_ASSETS);
+      const hit = await assetCache.match(asset.key);
+      if (hit?.headers.get(ASSET_VERSION_HEADER) === asset.version && isAssetValidator(hit.headers.get('etag'))) cachedAsset = hit;
+    } catch { /* The live tunnel remains available when browser storage fails. */ }
+  }
+  const headers = {};
+  for (const [key, value] of request.headers) if (!['cookie', 'authorization', 'host', 'origin', 'referer', 'content-length', 'accept-encoding'].includes(key.toLowerCase()) && !key.toLowerCase().startsWith('sec-')) headers[key] = value;
+  if (cachedAsset) headers['if-none-match'] = cachedAsset.headers.get('etag');
+  if (Number(request.headers.get('content-length')) > 20 * 1024 * 1024) return new Response('Upload too large (20 MiB maximum)', { status: 413 });
+  const body = ['GET', 'HEAD'].includes(request.method) ? null : await request.arrayBuffer();
+  if (body && body.byteLength > 20 * 1024 * 1024) return new Response('Upload too large (20 MiB maximum)', { status: 413 });
+  const documentNavigation = request.mode === 'navigate' || ['document','iframe','frame','object','embed'].includes(request.destination);
+  const trustedDocument = TRUSTED_DOCUMENTS.has(path.split('?')[0]);
+  // Start the same-origin policy lookup while the native document is in flight.
+  const configurationReady = documentNavigation && trustedDocument && request.method === 'GET'
+    ? fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+      .then(response => response.json()).catch(() => null)
+    : null;
+  const response = await new Promise((resolve, reject) => {
+    const channel = new MessageChannel(), id = crypto.randomUUID();
+    const timer = setTimeout(() => { channel.port1.close(); reject(new Error('Target request timed out')); }, httpTimeout(body, 10000));
+    channel.port1.onmessage = event => {
+      if (event.data?.id !== id || !['http-result', 'http-error'].includes(event.data.type)) return;
+      clearTimeout(timer); channel.port1.close();
+      event.data.type === 'http-error' ? reject(new Error(event.data.message)) : resolve(event.data);
+    };
+    broker.postMessage({ type: 'connect-fetch', connectionId, id, path, method: request.method, headers, body }, [channel.port2, ...(body ? [body] : [])]);
+  });
+  // Revalidate through the authenticated host, including rebuilds that share a source fingerprint.
+  if (response.status === 304 && cachedAsset) {
+    const headers = new Headers(cachedAsset.headers);
+    headers.delete(ASSET_VERSION_HEADER);
+    return new Response(cachedAsset.body, { status: 200, headers });
+  }
+  const resultHeaders = new Headers(response.headers || {});
+  const cacheControl = (resultHeaders.get('cache-control') || '').toLowerCase().split(',').map(value => value.trim());
+  for (const key of ['set-cookie', 'content-length', 'content-encoding', 'transfer-encoding', 'clear-site-data', 'service-worker-allowed']) resultHeaders.delete(key);
+  resultHeaders.delete(ASSET_VERSION_HEADER);
+  resultHeaders.set('Cache-Control', 'no-store');
+  const redirect = resultHeaders.get('location');
+  if (redirect?.startsWith('/') && !redirect.startsWith('//')) resultHeaders.set('location', `/remote/${connectionId}${redirect}`);
+  let data = response.body;
+  const mime = resultHeaders.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const attachment = resultHeaders.get('content-disposition')?.toLowerCase().startsWith('attachment');
+  const htmlDocument = mime === 'text/html' && documentNavigation && !attachment;
+  const inertDocument = ['text/plain','text/csv','application/json','application/pdf','image/png','image/jpeg','image/gif','image/webp','image/avif','image/bmp','image/x-icon','image/vnd.microsoft.icon'].includes(mime);
+  if (documentNavigation) resultHeaders.set('Referrer-Policy','no-referrer');
+  resultHeaders.set('X-Content-Type-Options', 'nosniff');
+  if (documentNavigation && !trustedDocument && !attachment && !inertDocument) return new Response('Dieser aktive Inhalt benötigt eine getrennte Vorschau-Origin.', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options':'nosniff' } });
+  if (htmlDocument && data && request.method !== 'HEAD') {
+    resultHeaders.delete('content-security-policy'); resultHeaders.delete('content-security-policy-report-only'); resultHeaders.delete('x-frame-options');
+    let html = new TextDecoder().decode(data);
+    html = html.replace(/<link\b[^>]*\brel\s*=\s*["']manifest["'][^>]*>/gi, '');
+    const deviceId = new URL(broker.url).searchParams.get('deviceId') || '';
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(deviceId)) throw new Error('Invalid device identity');
+    const configuration = await configurationReady;
+    if (!configuration || new URL(configuration.workspaceOrigin).origin !== self.location.origin) throw new Error('Ungültige Arbeitsplatz-Konfiguration.');
+    const previewOrigin = new URL(configuration.previewOrigin).origin;
+    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=43"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=43" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
+    html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
+    data = new TextEncoder().encode(html);
+    resultHeaders.set('Content-Security-Policy', `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' blob: ${previewOrigin}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${new URL(configuration.publicOrigin).origin}`);
+  }
+  if (assetCache && response.status === 200 && data?.byteLength > 0 && data.byteLength <= 5 * 1024 * 1024 && asset.mime.test(mime || '') &&
+      !redirect && !resultHeaders.has('content-disposition') && !resultHeaders.has('content-range') && isAssetValidator(resultHeaders.get('etag')) &&
+      cacheControl.includes('public') && !cacheControl.some(value => /^(?:private|no-store|no-cache)\b/.test(value)) &&
+      /^(?:accept-encoding)?$/i.test(resultHeaders.get('vary') || '')) {
+    const headers = new Headers(resultHeaders);
+    headers.set(ASSET_VERSION_HEADER, asset.version);
+    event.waitUntil(assetCache.put(asset.key, new Response(data, { headers })).catch(() => {}));
+  }
+  return new Response(request.method === 'HEAD' || [204, 205, 304].includes(response.status) ? null : data, { status: response.status, headers: resultHeaders });
+}
+self.addEventListener('fetch', event => {
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname === '/api/config') {
+    event.respondWith((async () => { const client = event.clientId ? await self.clients.get(event.clientId) : null; return connectionFromUrl(client?.url) && new URL(client.url).pathname !== '/workspace.html' ? remoteFetch(event) : fetch(event.request); })()); return;
+  }
+  if (url.pathname.startsWith('/__connect/') || ['/sw.js', '/workspace.html', '/manifest.webmanifest'].includes(url.pathname)) {
+    if (event.request.method === 'GET' && !['/sw.js', '/api/config'].includes(url.pathname)) event.respondWith(fetch(new Request(event.request, { cache: 'no-cache' })).catch(() => caches.match(event.request)));
+    return;
+  }
+  if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname.startsWith('/remote/') || connectionFromUrl(event.request.referrer) || event.clientId) {
+    event.respondWith(remoteFetch(event).catch(error => new Response(error.message, { status: 502, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })));
+  }
+});
