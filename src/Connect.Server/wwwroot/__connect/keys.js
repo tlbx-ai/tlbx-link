@@ -1,5 +1,5 @@
-import * as link from './link-crypto.js?v=43';
-export { b64u as encode, fromB64u as decode } from './link-crypto.js?v=43';
+import * as link from './link-crypto.js?v=44';
+export { b64u as encode, fromB64u as decode } from './link-crypto.js?v=44';
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 /** Parses a pasted Link key and derives the browser's vault credential for this Link origin. */

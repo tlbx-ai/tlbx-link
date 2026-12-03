@@ -1,5 +1,5 @@
-import { connectionTiming } from './timings.js?v=43';
-import { provePeer } from './keys.js?v=43';
+import { connectionTiming } from './timings.js?v=44';
+import { provePeer } from './keys.js?v=44';
 const MAX_MESSAGE = 32 * 1024 * 1024;
 const MAX_BINARY_METADATA = 64 * 1024;
 const CHUNK = 48 * 1024;

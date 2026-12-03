@@ -1,10 +1,10 @@
-import './install.js?v=43';
-import { connectionTiming } from './timings.js?v=43';
-import { WorkspaceConnection, toBase64, decodeHttpBody, formatIceTelemetry } from './rtc.js?v=43';
-import { importLinkKey, fetchVaultDevices, credentialFor, readKeyInput } from './keys.js?v=43';
-import { loadVault, saveVault, updateVaultDevices, markAccessUsed, removeVault } from './key-store.js?v=43';
-import { trackWorkspaceViewport } from './viewport.js?v=43';
-import { requestedLink, deviceLink, resolveLink } from './links.js?v=43';
+import './install.js?v=44';
+import { connectionTiming } from './timings.js?v=44';
+import { WorkspaceConnection, toBase64, decodeHttpBody, formatIceTelemetry } from './rtc.js?v=44';
+import { importLinkKey, fetchVaultDevices, credentialFor, readKeyInput } from './keys.js?v=44';
+import { listVaults, loadPreferredDevice, saveVault, updateVaultDevices, markAccessUsed, removeVault } from './key-store.js?v=44';
+import { trackWorkspaceViewport } from './viewport.js?v=44';
+import { requestedLink, deviceLink, resolveLink } from './links.js?v=44';
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
 const $ = selector => document.querySelector(selector);
 const TRANSPORT_BIAS_KEY = 'tlbx-link-transport-bias';
@@ -38,7 +38,7 @@ function renderTransportBias() {
 }
 trackWorkspaceViewport($('#workspace'));
 let tabDeviceId;
-let vault, savedEntries = [], preferredDeviceId, savedRevision = 0, lastVaultCheck = 0;
+let vaults = [], savedEntries = [], preferredDeviceId, savedRevision = 0, lastVaultCheck = 0;
 const presence = new Map();
 let presenceRefresh;
 let linkOpening = document.documentElement.classList.contains('link-opening'), linkLaunch;
@@ -83,44 +83,61 @@ async function guarded(button, operation) {
   try { await operation(); } catch (error) { notice(error.message, true); }
   finally { if (button) button.disabled = false; renderDevices(); }
 }
+function flattenVaultDevices(list) {
+  const entries = [], seen = new Set();
+  for (const item of list) {
+    for (const device of item.devices || []) {
+      if (seen.has(device.deviceId)) continue;
+      seen.add(device.deviceId);
+      entries.push({ ...device, vaultToken: item.vaultToken });
+    }
+  }
+  return entries;
+}
 async function refreshSavedAccess(generation = authGeneration) {
   const revision = ++savedRevision;
-  const next = await loadVault();
+  const [nextVaults, preferred] = await Promise.all([listVaults(), loadPreferredDevice()]);
   if (generation !== authGeneration || revision !== savedRevision) return;
-  if (next?.vaultToken !== vault?.vaultToken) lastVaultCheck = 0;
-  vault = next; savedEntries = next?.devices || []; preferredDeviceId = next?.current;
+  const oldTokens = vaults.map(v => v.vaultToken).sort().join(',');
+  const newTokens = nextVaults.map(v => v.vaultToken).sort().join(',');
+  if (oldTokens !== newTokens) lastVaultCheck = 0;
+  vaults = nextVaults; savedEntries = flattenVaultDevices(nextVaults); preferredDeviceId = preferred;
   for (const id of presence.keys()) if (!savedEntries.some(entry => entry.deviceId === id)) presence.delete(id);
   renderScreens();
 }
 function savedPresence(entry) { return presence.get(entry.deviceId) || null; }
-function applyVaultDevices(devices) {
-  const checkedAt = Date.now();
-  presence.clear();
+function applyVaultDevices(devices, checkedAt = Date.now()) {
   for (const device of devices) presence.set(device.deviceId, { state: 'ready', online: device.online, linkSlug: device.linkSlug, checkedAt });
-  lastVaultCheck = checkedAt;
 }
-// One cookie-free vault request returns every computer's encrypted record and online state.
+// Cookie-free vault requests return each saved key's encrypted records and online state.
 async function refreshPresence(force = false, allowHidden = false) {
-  if (!vault || active || addingDevice || selectingDeviceId || ((document.hidden || linkOpening) && !allowHidden)) return;
+  if (!vaults.length || active || addingDevice || selectingDeviceId || ((document.hidden || linkOpening) && !allowHidden)) return;
   if (presenceRefresh) { await presenceRefresh; return; }
   if (!force && Date.now() - lastVaultCheck < 25000) return;
-  const current = vault;
+  const snapshot = vaults.slice();
+  const snapshotKey = snapshot.map(v => v.vaultToken).sort().join(',');
   for (const entry of savedEntries) if (!savedPresence(entry)) presence.set(entry.deviceId, { state: 'checking' });
   renderDevices();
   presenceRefresh = (async () => {
-    let devices;
-    try { devices = await fetchVaultDevices(current, AbortSignal.timeout(10000)); }
-    catch {
-      if (vault !== current) return;
-      for (const entry of savedEntries) presence.set(entry.deviceId, { ...savedPresence(entry), state: 'error' });
-      renderDevices(); return;
+    const checkedAt = Date.now();
+    const results = await Promise.all(snapshot.map(async item => {
+      try { return { item, devices: await fetchVaultDevices(item, AbortSignal.timeout(10000)) }; }
+      catch { return { item, error: true }; }
+    }));
+    if (vaults.map(v => v.vaultToken).sort().join(',') !== snapshotKey) return;
+    for (const result of results) {
+      if (result.error) {
+        for (const device of result.item.devices || []) presence.set(device.deviceId, { ...savedPresence(device), state: 'error' });
+        continue;
+      }
+      await updateVaultDevices(result.item.vaultToken, result.devices).catch(() => {});
+      applyVaultDevices(result.devices, checkedAt);
     }
-    if (vault !== current) return;
-    await updateVaultDevices(current.vaultToken, devices).catch(() => {});
-    const next = await loadVault().catch(() => undefined);
-    if (vault !== current) return;
-    if (next?.vaultToken === current.vaultToken) { vault = next; savedEntries = next.devices; }
-    applyVaultDevices(devices);
+    const nextVaults = await listVaults().catch(() => undefined);
+    if (vaults.map(v => v.vaultToken).sort().join(',') !== snapshotKey) return;
+    if (nextVaults) { vaults = nextVaults; savedEntries = flattenVaultDevices(nextVaults); }
+    for (const id of presence.keys()) if (!savedEntries.some(entry => entry.deviceId === id)) presence.delete(id);
+    lastVaultCheck = checkedAt;
     renderScreens();
   })();
   try { await presenceRefresh; } finally { presenceRefresh = null; }
@@ -128,9 +145,11 @@ async function refreshPresence(force = false, allowHidden = false) {
 function renderScreens() {
   const selected = savedEntries.find(entry => entry.deviceId === tabDeviceId);
   document.title = selected ? `tlbx Link · ${selected.name}` : 'tlbx Link';
-  show('#auth', addingDevice || !vault);
-  show('#devices', !addingDevice && !!vault);
-  show('#no-devices', !!vault && savedEntries.length === 0);
+  $('#auth-title').textContent = vaults.length ? 'Link-Schlüssel hinzufügen' : 'Link-Schlüssel einfügen';
+  show('#auth', addingDevice || vaults.length === 0);
+  show('#devices', !addingDevice && vaults.length > 0);
+  show('#import-back', vaults.length > 0);
+  show('#no-devices', vaults.length > 0 && savedEntries.length === 0);
   show('#logout', !!credential || !!active || !!account?.authenticated);
   $('#account-label').textContent = selected ? selected.name : '';
   renderDevices(); scheduleRefresh(); void refreshPresence().catch(() => {});
@@ -148,7 +167,7 @@ function renderDevices() {
     let row = existing.get(entry.deviceId);
     if (!row) {
       row = document.createElement('article'); row.dataset.deviceId = entry.deviceId;
-      row.innerHTML = '<svg class="device-icon" viewBox="0 0 42 36" aria-hidden="true"><rect x="3" y="2" width="36" height="25" rx="2"/><path d="M21 27v6m-9 0h18"/></svg><div class="device-content"><h2 class="device-name"></h2><div class="device-state"><span class="dot"></span><span class="device-status"></span></div><a class="device-link"></a></div><div class="device-actions"><button class="open" data-action="open">Verbinden →</button></div>';
+      row.innerHTML = '<svg class="device-icon" viewBox="0 0 42 36" aria-hidden="true"><rect x="3" y="2" width="36" height="25" rx="2"/><path d="M21 27v6m-9 0h18"/></svg><div class="device-content"><h2 class="device-name"></h2><div class="device-state"><span class="dot"></span><span class="device-status"></span></div><a class="device-link"></a></div><div class="device-actions"><button class="open" data-action="open">Verbinden →</button><button class="quiet forget" data-action="forget">Schlüssel entfernen</button></div>';
     }
     existing.delete(entry.deviceId);
     row.className = `device${online ? ' online' : ''}${current === entry.deviceId ? ' current' : ''}${busy ? ' switching' : ''}`;
@@ -162,6 +181,7 @@ function renderDevices() {
     text(row.querySelector('.device-status'), status + (!busy && current === entry.deviceId ? ' · Ausgewählt' : !current && preferredDeviceId === entry.deviceId ? ' · Zuletzt verwendet' : ''));
     const open = row.querySelector('.open'); open.disabled = busy || (known && !online);
     text(open, busy ? 'Verbinde …' : current === entry.deviceId ? 'Öffnen →' : 'Verbinden →');
+    const forget = row.querySelector('.forget'); forget.setAttribute('aria-label', `${entry.name}: Link-Schlüssel aus diesem Browser entfernen`);
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
   });
   for (const row of existing.values()) row.remove();
@@ -213,10 +233,11 @@ async function authenticateAccess(imported, generation, recover = false, signal)
   await serializeAuth(async () => {
     signal?.throwIfAborted();
     if (generation !== authGeneration) return;
-    const [current, existingSession] = await Promise.all([loadVault(), api('/api/account/me', undefined, 'GET', signal)]);
+    const [currentVaults, existingSession] = await Promise.all([listVaults(), api('/api/account/me', undefined, 'GET', signal)]);
     if (generation !== authGeneration) return;
-    if (current?.vaultToken !== imported.vaultToken || !current.devices.some(entry => entry.deviceId === imported.data.deviceId))
-      throw new Error('Dieser Rechner ist mit dem gespeicherten Link-Schlüssel nicht mehr verfügbar.');
+    const ownerVault = currentVaults.find(v => v.vaultToken === imported.vaultToken);
+    if (!ownerVault || !ownerVault.devices.some(entry => entry.deviceId === imported.data.deviceId))
+      throw new Error('Dieser Rechner ist mit den gespeicherten Link-Schlüsseln nicht mehr verfügbar.');
     let selected = existingSession;
     csrf = selected.csrfToken;
     try {
@@ -262,8 +283,9 @@ async function selectStored(deviceId) {
   try {
     await refreshSavedAccess(generation); if (generation !== authGeneration) return;
     const entry = savedEntries.find(value => value.deviceId === deviceId);
-    if (!entry) throw new Error('Dieser Rechner ist mit dem gespeicherten Link-Schlüssel nicht verfügbar.');
-    const restored = credentialFor(vault, entry); if (generation !== authGeneration) return;
+    const ownerVault = entry && vaults.find(v => v.vaultToken === entry.vaultToken);
+    if (!entry || !ownerVault) throw new Error('Dieser Rechner ist mit den gespeicherten Link-Schlüsseln nicht verfügbar.');
+    const restored = credentialFor(ownerVault, entry); if (generation !== authGeneration) return;
     await authenticateAccess(restored, generation);
   } catch (error) { if (generation === authGeneration) throw error; }
   finally { if (generation === authGeneration) { selectingDeviceId = null; renderScreens(); scheduleRefresh(); } }
@@ -278,15 +300,45 @@ async function logout(broadcast) {
     await refreshSavedAccess(generation); if (generation === authGeneration) await loadAccount(generation);
   });
 }
-async function forgetVault(broadcast) {
-  ++authGeneration; selectingDeviceId = null; clearInterval(refreshTimer);
-  credential = null; closeWorkspace(); tabDeviceId = null; setLinkPath('/'); devicesOwner = null; presence.clear(); lastVaultCheck = 0;
+async function revokeVaultDeviceSessions(vaultToken, deviceIds) {
+  let state = await api('/api/account/me'); csrf = state.csrfToken;
+  if (!state.authenticated) return;
+  if (deviceIds.includes(state.deviceId)) {
+    for (const entry of savedEntries.filter(e => e.vaultToken !== vaultToken)) {
+      try {
+        await api('/api/keys/authenticate', { deviceId: entry.deviceId, vaultToken: entry.vaultToken });
+        state = await api('/api/account/me'); csrf = state.csrfToken;
+        if (state.authenticated && !deviceIds.includes(state.deviceId)) break;
+      } catch {}
+    }
+  }
+  for (const deviceId of deviceIds) {
+    try { await api('/api/account/logout-device', { deviceId }); }
+    catch (error) { if (error.status !== 404 || error.code !== 'device_not_in_family') throw error; }
+  }
+}
+async function forgetVault(vaultToken, broadcast) {
+  const affectedIds = vaultToken
+    ? savedEntries.filter(e => e.vaultToken === vaultToken).map(e => e.deviceId)
+    : savedEntries.map(e => e.deviceId);
+  const affectsTab = !vaultToken || affectedIds.includes(tabDeviceId) || affectedIds.includes(selectingDeviceId) || affectedIds.includes(credential?.data.deviceId);
+  if (affectsTab) {
+    ++authGeneration; selectingDeviceId = null; clearInterval(refreshTimer);
+    credential = null; closeWorkspace(); tabDeviceId = null; setLinkPath('/');
+  }
+  if (!vaultToken || affectedIds.includes(devicesOwner)) devicesOwner = null;
+  for (const id of affectedIds) presence.delete(id);
+  lastVaultCheck = 0;
   await serializeAuth(async () => {
     let revokeError;
     if (broadcast) {
-      try { await revokeBrowserSession(); } catch (error) { revokeError = error; }
-      await removeVault();
-      authChannel?.postMessage({ type: 'forget' });
+      try {
+        if (vaultToken) await revokeVaultDeviceSessions(vaultToken, affectedIds);
+        else await revokeBrowserSession();
+      } catch (error) { revokeError = error; }
+      const tokensToRemove = vaultToken ? [vaultToken] : vaults.map(v => v.vaultToken);
+      for (const token of tokensToRemove) await removeVault(token);
+      authChannel?.postMessage({ type: 'forget', vaultToken: vaultToken || null });
     }
     const generation = authGeneration;
     await refreshSavedAccess(generation); if (generation === authGeneration) await loadAccount(generation);
@@ -302,11 +354,31 @@ $('#device-list').addEventListener('click', event => {
   }
   const button = event.target.closest('button[data-action]'); if (!button || button.disabled) return;
   const deviceId = button.closest('[data-device-id]')?.dataset.deviceId; if (!deviceId) return;
+  if (button.dataset.action === 'forget') {
+    const entry = savedEntries.find(e => e.deviceId === deviceId);
+    if (!entry) return;
+    const siblings = savedEntries.filter(e => e.vaultToken === entry.vaultToken).map(e => `„${e.name}“`);
+    const prompt = siblings.length > 1
+      ? `Den Link-Schlüssel für ${siblings.join(', ')} aus diesem Browser entfernen? Andere gespeicherte Schlüssel bleiben erhalten.`
+      : `Den Link-Schlüssel für ${siblings[0]} aus diesem Browser entfernen? Andere gespeicherte Schlüssel bleiben erhalten.`;
+    if (!confirm(prompt)) return;
+    void guarded(button, () => forgetVault(entry.vaultToken, true).then(() => notice('Der Link-Schlüssel wurde aus diesem Browser entfernt. Andere gespeicherte Schlüssel bleiben verfügbar.')));
+    return;
+  }
   void guarded(button, () => selectStored(deviceId));
 });
+$('#add-device').addEventListener('click', () => {
+  ++authGeneration; selectingDeviceId = null; addingDevice = true;
+  setLinkPath('/');
+  clearInterval(refreshTimer); closeWorkspace(); renderScreens(); $('#access-text').focus();
+});
+$('#import-back').addEventListener('click', () => {
+  ++authGeneration; selectingDeviceId = null; addingDevice = false;
+  $('#auth-form').reset(); renderScreens(); scheduleRefresh();
+});
 $('#forget-vault').addEventListener('click', event => {
-  if (!confirm('Den Link-Schlüssel aus diesem Browser entfernen? Du brauchst ihn danach erneut, um dich hier zu verbinden.')) return;
-  void guarded(event.currentTarget, () => forgetVault(true).then(() => notice('Der Link-Schlüssel wurde aus diesem Browser entfernt.')));
+  if (!confirm('Alle gespeicherten Link-Schlüssel aus diesem Browser entfernen? Du brauchst sie danach erneut, um dich hier zu verbinden.')) return;
+  void guarded(event.currentTarget, () => forgetVault(null, true).then(() => notice('Alle Link-Schlüssel wurden aus diesem Browser entfernt.')));
 });
 $('#auth-form').addEventListener('submit', event => { event.preventDefault(); void guarded($('#auth-submit'), async () => {
   const generation = ++authGeneration;
@@ -321,7 +393,7 @@ $('#auth-form').addEventListener('submit', event => { event.preventDefault(); vo
       credential = null; tabDeviceId = null; devicesOwner = null; addingDevice = false;
       $('#auth-form').reset(); applyVaultDevices(devices); await refreshSavedAccess(generation);
       if (generation === authGeneration) notice(devices.length
-        ? `Der Link-Schlüssel ist in diesem Browser gespeichert. ${devices.length === 1 ? 'Ein Rechner ist' : `${devices.length} Rechner sind`} verfügbar.`
+        ? `Der Link-Schlüssel ist in diesem Browser gespeichert. ${devices.length === 1 ? 'Ein Rechner ist' : `${devices.length} Rechner sind`} darüber verfügbar.`
         : 'Der Link-Schlüssel ist gespeichert. Richte tlbx auf deinem Rechner lokal mit demselben Schlüssel ein; der Rechner erscheint dann hier.');
     });
   } catch (error) { if (generation === authGeneration) throw error; }
@@ -335,7 +407,7 @@ window.addEventListener('storage', event => { if (event.key === TRANSPORT_BIAS_K
 renderTransportBias();
 if (authChannel) authChannel.onmessage = event => {
   if (event.data?.type === 'logout') void logout(false).catch(error => notice(error.message, true));
-  else if (event.data?.type === 'forget') void forgetVault(false).catch(error => notice(error.message, true));
+  else if (event.data?.type === 'forget') void forgetVault(event.data.vaultToken || null, false).catch(error => notice(error.message, true));
   else if (event.data?.type === 'saved') { lastVaultCheck = 0; void refreshSavedAccess().catch(() => {}); }
 };
 async function checkAccountOnReturn() {

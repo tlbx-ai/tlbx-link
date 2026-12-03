@@ -39,8 +39,8 @@ test('A remembered deeplink connects without waiting for the all-computer presen
   assert.deepEqual(selected, [entry.deviceId]); assert.deepEqual(paths, ['/brain5700']);
 });
 import { selectedPath, connectionDetails, WorkspaceConnection, decodeHttpBody, parseCandidateTelemetry, formatIceTelemetry, prioritizeIpv6Candidate } from '../src/Connect.Server/wwwroot/__connect/rtc.js';
-import { encode, decode } from '../src/Connect.Server/wwwroot/__connect/keys.js?v=43';
-import * as link from '../src/Connect.Server/wwwroot/__connect/link-crypto.js?v=43';
+import { encode, decode } from '../src/Connect.Server/wwwroot/__connect/keys.js?v=44';
+import * as link from '../src/Connect.Server/wwwroot/__connect/link-crypto.js?v=44';
 
 function stats(local = 'host', remote = 'srflx', extra = []) {
   return new Map([
@@ -397,7 +397,7 @@ test('Oversized frames are rejected before the peer proof can reserve a buffer',
 });
 
 test('A peer challenge that expires during either asynchronous crypto operation is never returned as a proof', async () => {
-  const { provePeer } = await import('../src/Connect.Server/wwwroot/__connect/keys.js?v=43');
+  const { provePeer } = await import('../src/Connect.Server/wwwroot/__connect/keys.js?v=44');
   const realNow = Date.now, realVerify = crypto.subtle.verify, realSign = crypto.subtle.sign;
   for (const freezeDuring of ['verify', 'sign']) {
     const fixture = await peerProofFixture(), connection = fixture.connection(), challenge = await fixture.frame();

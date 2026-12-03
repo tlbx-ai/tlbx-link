@@ -9,7 +9,7 @@ public sealed partial class BackendTests
     {
         var webRoot = Path.GetFullPath("../../../../../src/Connect.Server/wwwroot", AppContext.BaseDirectory);
         await using var app = await TestApp.StartAsync(webRoot: webRoot);
-        foreach (var path in new[] { "/", "/__connect/start.js", "/__connect/app.js?v=43", "/__connect/keys.js?v=43", "/__connect/link-crypto.js?v=43", "/sw.js", "/manifest.webmanifest" })
+        foreach (var path in new[] { "/", "/__connect/start.js", "/__connect/app.js?v=44", "/__connect/keys.js?v=44", "/__connect/link-crypto.js?v=44", "/sw.js", "/manifest.webmanifest" })
         {
             using var response = await app.Client.GetAsync(path);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);

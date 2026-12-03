@@ -13,7 +13,7 @@
     reload.hidden = false;
   }
   const timer = setTimeout(failed, 15000);
-  import('./app.js?v=43').then(app => app.ready).then(() => {
+  import('./app.js?v=44').then(app => app.ready).then(() => {
     clearTimeout(timer); panel.hidden = true;
   }).catch(() => { clearTimeout(timer); failed(); });
 })();

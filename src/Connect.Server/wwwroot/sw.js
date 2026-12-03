@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v44';
+const CACHE = 'tlbx-connect-shell-v45';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const STARTUP_ASSETS = {
@@ -13,7 +13,7 @@ const STARTUP_ASSETS = {
 const SHELL = ['/', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js', '/__connect/link-crypto.js', '/__connect/app.css', '/__connect/icon.svg', '/__connect/icon.png', '/__connect/tlbx-mark.svg', '/workspace.html', '/__connect/workspace.js', '/__connect/workspace.css', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/manifest.webmanifest'];
 const MODULES = ['/__connect/timings.js', '/__connect/viewport.js', '/__connect/link-crypto.js', '/__connect/start.js', '/__connect/workspace.js', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js'];
 MODULES.push('/__connect/links.js', '/__connect/launch.js');
-SHELL.push('/__connect/start.js', ...MODULES.map(path => path + '?v=43'));
+SHELL.push('/__connect/start.js', ...MODULES.map(path => path + '?v=44'));
 const TRUSTED_DOCUMENTS = new Set(['/', '/index.html', '/login.html', '/trust', '/trust.html', '/web-preview-popup.html', '/pdf/index.html']);
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('tlbx-connect-shell-') && key !== CACHE).map(key => caches.delete(key))))])); });
@@ -139,7 +139,7 @@ async function remoteFetch(event) {
     const configuration = await configurationReady;
     if (!configuration || new URL(configuration.workspaceOrigin).origin !== self.location.origin) throw new Error('Ungültige Arbeitsplatz-Konfiguration.');
     const previewOrigin = new URL(configuration.previewOrigin).origin;
-    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=43"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=43" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
+    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=44"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=44" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
     html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
     data = new TextEncoder().encode(html);
     resultHeaders.set('Content-Security-Policy', `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' blob: ${previewOrigin}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${new URL(configuration.publicOrigin).origin}`);

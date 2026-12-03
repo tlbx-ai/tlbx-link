@@ -3,7 +3,7 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
 const CACHE = 'tlbx-preview-shell-v43';
 const SHELL = ['/preview.html','/__connect/preview.js','/__connect/preview-bridge.js','/__connect/socket-bridge.js','/__connect/workspace.css'];
-SHELL.push(...['preview.js', 'preview-bridge.js', 'socket-bridge.js'].map(file => '/__connect/' + file + '?v=43'));
+SHELL.push(...['preview.js', 'preview-bridge.js', 'socket-bridge.js'].map(file => '/__connect/' + file + '?v=44'));
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('tlbx-preview-shell-') && key !== CACHE).map(key => caches.delete(key))))])); });
 function contextFromUrl(value) {
@@ -51,7 +51,7 @@ async function remoteFetch(event) {
     if (new URL(config.previewOrigin).origin !== self.location.origin) throw new Error('Invalid preview origin');
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
     const route = encodeURIComponent(context.routeKey);
-    const script = `<script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=43"></script><script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/preview-bridge.js?v=43" data-connection="${context.connectionId}" data-route="${route}"></script>`;
+    const script = `<script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=44"></script><script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/preview-bridge.js?v=44" data-connection="${context.connectionId}" data-route="${route}"></script>`;
     let html = new TextDecoder().decode(data); html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
     data = new TextEncoder().encode(html);
     const policy = resultHeaders.get('content-security-policy');
