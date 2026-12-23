@@ -1,19 +1,41 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v45';
+const CACHE = 'tlbx-connect-shell-v69';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
+const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
 const STARTUP_ASSETS = {
+  '/js/login.min.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
   '/js/terminal.min.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/js/appRefreshBootstrap.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/js/webAudioAccess.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
   '/js/dom-capture.min.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
   '/pdf/viewer.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/pdf/worker.js': { destination: 'script', mime: /^(?:text|application)\/javascript$/ },
+  '/pdf/viewer.css': { destination: 'style', mime: /^text\/css$/ },
   '/css/app.css': { destination: 'style', mime: /^text\/css$/ },
   '/css/xterm.css': { destination: 'style', mime: /^text\/css$/ },
   '/css/boards.css': { destination: 'style', mime: /^text\/css$/ },
 };
-const SHELL = ['/', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js', '/__connect/link-crypto.js', '/__connect/app.css', '/__connect/icon.svg', '/__connect/icon.png', '/__connect/tlbx-mark.svg', '/workspace.html', '/__connect/workspace.js', '/__connect/workspace.css', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/manifest.webmanifest'];
-const MODULES = ['/__connect/timings.js', '/__connect/viewport.js', '/__connect/link-crypto.js', '/__connect/start.js', '/__connect/workspace.js', '/__connect/bridge.js', '/__connect/socket-bridge.js', '/__connect/app.js', '/__connect/install.js', '/__connect/rtc.js', '/__connect/keys.js', '/__connect/key-store.js'];
-MODULES.push('/__connect/links.js', '/__connect/launch.js');
-SHELL.push('/__connect/start.js', ...MODULES.map(path => path + '?v=44'));
+const SHELL = [
+  '/',
+  '/__connect/v3-crypto.js',
+  '/__connect/v3-store.js',
+  '/__connect/v3-security.js',
+  '/__connect/qr.js',
+  '/__connect/v3-bridge.js?v=49',
+  '/__connect/v3-superstructure.js?v=49',
+  '/__connect/timings.js',
+  '/__connect/app.css',
+  '/__connect/icon.svg',
+  '/__connect/icon.png',
+  '/__connect/tlbx-mark.svg',
+  '/workspace.html',
+  '/__connect/workspace.js?v=46',
+  '/__connect/workspace.css',
+  '/__connect/bridge.js?v=47',
+  '/__connect/socket-bridge.js?v=47',
+  '/manifest.webmanifest',
+];
 const TRUSTED_DOCUMENTS = new Set(['/', '/index.html', '/login.html', '/trust', '/trust.html', '/web-preview-popup.html', '/pdf/index.html']);
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('tlbx-connect-shell-') && key !== CACHE).map(key => caches.delete(key))))])); });
@@ -41,7 +63,9 @@ function startupAsset(request, path, client, connectionId, broker) {
   const version = /^\?v=([a-f0-9]{12})$/.exec(path.slice(separator))?.[1];
   let asset = Object.hasOwn(STARTUP_ASSETS, pathname) ? STARTUP_ASSETS[pathname] : null;
   if (!asset && /^\/fonts\/[A-Za-z0-9._-]+\.woff2$/.test(pathname)) asset = { destination: 'font', mime: /^font\/woff2$/ };
+  else if (!asset && /^\/fonts\/[A-Za-z0-9._-]+\.woff$/.test(pathname)) asset = { destination: 'font', mime: /^font\/woff$/ };
   else if (!asset && /^\/locales\/[a-z]{2}\.json$/.test(pathname)) asset = { destination: '', mime: /^application\/json$/ };
+  else if (!asset && /^\/js\/office\/[A-Za-z0-9._-]+\.js$/.test(pathname)) asset = { destination: 'script', mime: /^(?:text|application)\/javascript$/ };
   if (!version || !asset || request.method !== 'GET' || request.destination !== asset.destination ||
       ['range', 'if-range', 'if-match', 'if-none-match', 'if-modified-since', 'if-unmodified-since'].some(name => request.headers.has(name))) return null;
   const clientPath = client && new URL(client.url);
@@ -83,7 +107,17 @@ async function remoteFetch(event) {
     try {
       assetCache = await caches.open(WORKSPACE_ASSETS);
       const hit = await assetCache.match(asset.key);
-      if (hit?.headers.get(ASSET_VERSION_HEADER) === asset.version && isAssetValidator(hit.headers.get('etag'))) cachedAsset = hit;
+      if (hit?.headers.get(ASSET_VERSION_HEADER) === asset.version && isAssetValidator(hit.headers.get('etag'))) {
+        // Content-hashed immutable assets (?v=<12-hex>) never change for the same hash:
+        // serve directly from Cache API with zero tunnel roundtrips. New versions stamp a new ?v= hash.
+        if (hit.headers.get(ASSET_IMMUTABLE_HEADER) === '1') {
+          const hitHeaders = new Headers(hit.headers);
+          hitHeaders.delete(ASSET_VERSION_HEADER);
+          hitHeaders.delete(ASSET_IMMUTABLE_HEADER);
+          return new Response(hit.body, { status: 200, headers: hitHeaders });
+        }
+        cachedAsset = hit;
+      }
     } catch { /* The live tunnel remains available when browser storage fails. */ }
   }
   const headers = {};
@@ -99,29 +133,92 @@ async function remoteFetch(event) {
     ? fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
       .then(response => response.json()).catch(() => null)
     : null;
+  const acceptStream = !documentNavigation && !asset && request.method !== 'HEAD';
   const response = await new Promise((resolve, reject) => {
     const channel = new MessageChannel(), id = crypto.randomUUID();
-    const timer = setTimeout(() => { channel.port1.close(); reject(new Error('Target request timed out')); }, httpTimeout(body, 10000));
-    channel.port1.onmessage = event => {
-      if (event.data?.id !== id || !['http-result', 'http-error'].includes(event.data.type)) return;
-      clearTimeout(timer); channel.port1.close();
-      event.data.type === 'http-error' ? reject(new Error(event.data.message)) : resolve(event.data);
+    let timer = setTimeout(() => { channel.port1.close(); reject(new Error('Target request timed out')); }, httpTimeout(body, 10000));
+    let streamController = null;
+    let streamClosed = false;
+    const resetStreamTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (streamClosed) return;
+        streamClosed = true;
+        try { channel.port1.postMessage({ type: 'http-cancel', id }); } catch {}
+        channel.port1.close();
+        try { streamController?.error(new Error('Target stream timed out')); } catch {}
+      }, 35000);
     };
-    broker.postMessage({ type: 'connect-fetch', connectionId, id, path, method: request.method, headers, body }, [channel.port2, ...(body ? [body] : [])]);
+    channel.port1.onmessage = event => {
+      const msg = event.data;
+      if (msg?.id !== id) return;
+      if (msg.type === 'http-head' && !streamController) {
+        resetStreamTimer();
+        const stream = new ReadableStream({
+          start(controller) { streamController = controller; },
+          cancel() {
+            if (streamClosed) return;
+            streamClosed = true;
+            clearTimeout(timer);
+            try { channel.port1.postMessage({ type: 'http-cancel', id }); } catch {}
+            channel.port1.close();
+          },
+        });
+        resolve({ status: msg.status, headers: msg.headers, stream });
+        return;
+      }
+      if (msg.type === 'http-chunk' && streamController) {
+        if (streamClosed) return;
+        resetStreamTimer();
+        if (msg.chunk instanceof ArrayBuffer && msg.chunk.byteLength > 0) {
+          try { streamController.enqueue(new Uint8Array(msg.chunk)); } catch {}
+        }
+        return;
+      }
+      if (msg.type === 'http-end' && streamController) {
+        if (streamClosed) return;
+        streamClosed = true;
+        clearTimeout(timer);
+        channel.port1.close();
+        try { streamController.close(); } catch {}
+        return;
+      }
+      if (msg.type === 'http-error' && streamController) {
+        if (streamClosed) return;
+        streamClosed = true;
+        clearTimeout(timer);
+        channel.port1.close();
+        try { streamController.error(new Error(msg.message || 'Stream error')); } catch {}
+        return;
+      }
+      if (!['http-result', 'http-error'].includes(msg.type)) return;
+      clearTimeout(timer); channel.port1.close();
+      msg.type === 'http-error' ? reject(new Error(msg.message)) : resolve(msg);
+    };
+    broker.postMessage({ type: 'connect-fetch', connectionId, id, path, method: request.method, headers, body, acceptStream }, [channel.port2, ...(body ? [body] : [])]);
   });
   // Revalidate through the authenticated host, including rebuilds that share a source fingerprint.
   if (response.status === 304 && cachedAsset) {
     const headers = new Headers(cachedAsset.headers);
     headers.delete(ASSET_VERSION_HEADER);
+    headers.delete(ASSET_IMMUTABLE_HEADER);
     return new Response(cachedAsset.body, { status: 200, headers });
   }
   const resultHeaders = new Headers(response.headers || {});
   const cacheControl = (resultHeaders.get('cache-control') || '').toLowerCase().split(',').map(value => value.trim());
-  for (const key of ['set-cookie', 'content-length', 'content-encoding', 'transfer-encoding', 'clear-site-data', 'service-worker-allowed']) resultHeaders.delete(key);
+  const stripHeaders = response.stream
+    ? ['set-cookie', 'content-encoding', 'transfer-encoding', 'clear-site-data', 'service-worker-allowed']
+    : ['set-cookie', 'content-length', 'content-encoding', 'transfer-encoding', 'clear-site-data', 'service-worker-allowed'];
+  for (const key of stripHeaders) resultHeaders.delete(key);
   resultHeaders.delete(ASSET_VERSION_HEADER);
-  resultHeaders.set('Cache-Control', 'no-store');
+  resultHeaders.delete(ASSET_IMMUTABLE_HEADER);
+  resultHeaders.set('Cache-Control', asset && cacheControl.includes('immutable') ? 'private, max-age=31536000, immutable' : 'no-store');
   const redirect = resultHeaders.get('location');
   if (redirect?.startsWith('/') && !redirect.startsWith('//')) resultHeaders.set('location', `/remote/${connectionId}${redirect}`);
+  if (response.stream) {
+    resultHeaders.set('X-Content-Type-Options', 'nosniff');
+    return new Response(request.method === 'HEAD' || [204, 205, 304].includes(response.status) ? null : response.stream, { status: response.status, headers: resultHeaders });
+  }
   let data = response.body;
   const mime = resultHeaders.get('content-type')?.split(';')[0].trim().toLowerCase();
   const attachment = resultHeaders.get('content-disposition')?.toLowerCase().startsWith('attachment');
@@ -139,7 +236,7 @@ async function remoteFetch(event) {
     const configuration = await configurationReady;
     if (!configuration || new URL(configuration.workspaceOrigin).origin !== self.location.origin) throw new Error('Ungültige Arbeitsplatz-Konfiguration.');
     const previewOrigin = new URL(configuration.previewOrigin).origin;
-    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=44"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=44" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
+    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=47"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=47" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
     html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
     data = new TextEncoder().encode(html);
     resultHeaders.set('Content-Security-Policy', `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' blob: ${previewOrigin}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${new URL(configuration.publicOrigin).origin}`);
@@ -150,6 +247,7 @@ async function remoteFetch(event) {
       /^(?:accept-encoding)?$/i.test(resultHeaders.get('vary') || '')) {
     const headers = new Headers(resultHeaders);
     headers.set(ASSET_VERSION_HEADER, asset.version);
+    if (cacheControl.includes('immutable')) headers.set(ASSET_IMMUTABLE_HEADER, '1');
     event.waitUntil(assetCache.put(asset.key, new Response(data, { headers })).catch(() => {}));
   }
   return new Response(request.method === 'HEAD' || [204, 205, 304].includes(response.status) ? null : data, { status: response.status, headers: resultHeaders });

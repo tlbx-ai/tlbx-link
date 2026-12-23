@@ -1,21 +1,20 @@
 # tlbx Link
 
-Control plane, signaling server and installable browser PWA for `https://lnk.tlbx.ai` (self-hostable on any HTTPS domain).
+Zero-knowledge control plane, signaling broker and installable browser PWA for `https://lnk.tlbx.ai` (AGPL-3.0, self-hostable on any HTTPS domain).
 
 ## How it works
 
-The browser opens the real tlbx workspace through an end-to-end encrypted WebRTC DataChannel. ICE attempts a direct path through NAT; `coturn` relays encrypted packets when direct connectivity fails. The Link server handles rendezvous, presence and TURN credentials only — it never receives the Link key, never sees computer names and never terminates the WebRTC DataChannel.
+The browser opens your real `tlbx` workspace through an end-to-end encrypted, post-quantum hardened WebRTC DataChannel. ICE prefers a direct peer-to-peer path through NAT; authenticated `coturn` relays encrypted packets only when networks prevent direct connectivity. The Link server handles rendezvous, presence, revocation broadcast and TURN credentials — it never receives private keys, never sees computer names and never terminates the encrypted tunnel.
 
 Access pages use the public origin (e.g. `lnk.tlbx.ai`), the trusted tlbx UI uses the workspace origin (`workspace.lnk.tlbx.ai`), and application previews use the preview origin (`preview.lnk.tlbx.ai`). Preview requests retain route-scoped credentials and never receive a full tlbx session cookie.
 
-## Protocol v2
+## Link v3 Security & UX
 
-See `docs/PROTOCOL.md` and `docs/protocol-v2-vectors.json` for the complete specification and deterministic test vectors.
-
-- **Primitives:** Standard HKDF-SHA-256, HMAC-SHA-256 and AES-256-GCM only (Web Crypto and .NET). No RSA or elliptic-curve key is part of the Link protocol.
-- **Link key (`tlbx-k2-…`):** 256-bit CSPRNG key generated locally in tlbx on the first computer. Stored by the user (e.g. password manager); discarded by the host after deriving per-computer keys (`psk_d`, `recordKey_d`) and stored in the browser only as a non-extractable Web Crypto `HKDF` `CryptoKey` in IndexedDB.
-- **Zero-knowledge vault:** Computers register themselves during local setup (`POST /api/v2/devices`) with a `SHA-256`-hashed vault token, a `SHA-256`-hashed random host bearer token and an `AES-256-GCM`-encrypted display record. The server stores only hashes and ciphertext.
-- **Peer handshake & frame encryption:** After the WebRTC DataChannel opens, host and browser perform a mutual `HMAC-SHA-256` handshake bound to both SDP DTLS SHA-256 fingerprints, connection ID and fresh 32-byte nonces. Every subsequent DataChannel frame is encrypted with per-direction `AES-256-GCM` keys (`c2h`, `h2c`, `h2c-bulk`) and implicit 64-bit counters. WebRTC DTLS supplies forward secrecy; the inner 256-bit symmetric layer supplies post-quantum confidentiality and authentication.
+- **Local key ownership:** Scope admin and device `P-256` keys are generated locally in the browser or host (`non-extractable` WebCrypto / OS secret storage). Zero private keys are ever sent to the server.
+- **Post-quantum hardened tunnel:** `P-256 ECDH ‖ 256-bit PQ-PSK` → `HKDF-SHA-256` → `AES-256-GCM`, authenticated with dual `ECDSA + HMAC-SHA-256` peer proofs.
+- **Zero-knowledge QR & 8-character pairing (`/api/v3/pairing`):** Ephemeral `P-256 ECDH` rendezvous (3-minute TTL, single-use) with compact QR codes (`https://lnk.tlbx.ai/p/XXXX-XXXX#<pubHash>`), cryptographic QR binding or 6-digit SAS verification, and **Key Courier** (`/c/XXXX-XXXX#<secret>`) for phone handoff without placing an Admin key on the phone.
+- **Temporary / Incognito sessions:** RAM-only browser sessions with server-enforced TTL and automatic `self-revoke` on tab close, plus instant remote termination from Trusted Devices & Sessions.
+- **Passkey Vault (WebAuthn PRF) & Idle Lock:** Optional client-side encrypted vault sync for 1-tap Incognito sign-in, tiered workspace inactivity lock, and browser session visibility (User-Agent summary, last seen time, IP and cached GeoIP location).
 
 ## Self-hosting
 
@@ -30,7 +29,7 @@ See `docs/PROTOCOL.md` and `docs/protocol-v2-vectors.json` for the complete spec
    - `Connect__TurnUrls__0=turn:link.example.com:3478?transport=udp`
    - `Connect__TurnUrls__1=turns:link.example.com:5349?transport=tcp`
    - `Connect__TurnSecret=<32+ char shared secret>`
-4. In tlbx local settings (`/connect.html` on `localhost`), set the **Link server** URL to `https://link.example.com`.
+4. In `tlbx` local settings (**Settings → Link** on `localhost` or the same LAN segment), set the **Link Server URL** to `https://link.example.com`.
 
 ## Build and verify
 

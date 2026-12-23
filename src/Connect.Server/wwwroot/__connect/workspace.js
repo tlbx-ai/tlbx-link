@@ -6,6 +6,16 @@ let workspaceState = { type: 'workspace-state', name: '', path: 'unknown' };
 let broker, hostFrame, parentOrigin, hostLoaded = false;
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
+function cancelRequest(id, message) {
+  const request = pending.get(id);
+  if (!request) return;
+  pending.delete(id);
+  clearTimeout(request.timer);
+  // Release the host reader and the tunnel slot together, including on idle timeout.
+  broker?.postMessage({ type: 'http-cancel', id });
+  if (message) request.port.postMessage({ type: 'http-error', id, message });
+  if (request.once) request.port.close();
+}
 function fail(message, report = true) {
   const element = document.querySelector('#loading'); element.hidden = false; element.textContent = message;
   if (report && parentOrigin) window.parent.postMessage({ type: 'workspace-failed', connectionId }, parentOrigin);
@@ -59,7 +69,15 @@ async function start() {
       hostFrame.src = `/remote/${encodeURIComponent(connectionId)}/`;
       document.querySelector('#host').replaceChildren(hostFrame);
     } else if (message.type === 'workspace-state') updateWorkspaceState(message);
-    else if (message.type === 'http-result' || message.type === 'http-error') {
+    else if (message.type === 'http-head' || message.type === 'http-chunk') {
+      const request = pending.get(message.id); if (!request) return;
+      clearTimeout(request.timer);
+      request.timer = setTimeout(() => cancelRequest(message.id, 'Zeitüberschreitung beim Streamen.'), 30000);
+      request.port.postMessage(message, message.chunk instanceof ArrayBuffer ? [message.chunk] : []);
+    } else if (message.type === 'http-end') {
+      const request = pending.get(message.id); if (!request) return; pending.delete(message.id); clearTimeout(request.timer);
+      request.port.postMessage(message); if (request.once) request.port.close();
+    } else if (message.type === 'http-result' || message.type === 'http-error') {
       const request = pending.get(message.id); if (!request) return; pending.delete(message.id); clearTimeout(request.timer);
       request.port.postMessage(message, message.body instanceof ArrayBuffer ? [message.body] : []); if (request.once) request.port.close();
     } else if (['ws-opened', 'ws-data', 'ws-close', 'ws-error'].includes(message.type)) {
@@ -82,7 +100,11 @@ navigator.serviceWorker.addEventListener('message', event => {
   if (event.source !== navigator.serviceWorker.controller || event.data?.type !== 'connect-fetch' || event.data.connectionId !== connectionId || event.ports.length !== 1) return;
   const port = event.ports[0], message = event.data;
   if (!broker || pending.size >= 128 || typeof message.id !== 'string' || pending.has(message.id)) { port.postMessage({ type: 'http-error', id: message.id, message: 'Arbeitsplatz nicht bereit.' }); port.close(); return; }
-  const timer = setTimeout(() => { pending.delete(message.id); port.postMessage({ type: 'http-error', id: message.id, message: 'Zeitüberschreitung beim Zielrechner.' }); port.close(); }, httpTimeout(message.body, 5000));
+  const timer = setTimeout(() => cancelRequest(message.id, 'Zeitüberschreitung beim Zielrechner.'), httpTimeout(message.body, 5000));
+  port.onmessage = portEvt => {
+    if (portEvt.data?.type === 'http-cancel' && portEvt.data.id === message.id) cancelRequest(message.id);
+  };
+  port.start();
   pending.set(message.id, { port, timer, once: true });
   broker.postMessage({ ...message, type: 'http' }, message.body instanceof ArrayBuffer ? [message.body] : []);
 });
@@ -118,11 +140,12 @@ function bindBridge(port, documentUrl) {
     else if (message?.type === 'workspace-host-restarting' && mainDocument) broker.postMessage({ type: 'workspace-host-restarting' });
     else if (message?.type === 'bridge-close') {
       bridges.delete(port);
+      for (const [id, request] of pending) if (request.port === port) cancelRequest(id);
       for (const id of owned) { broker.postMessage({ type: 'ws-close', id, code: 1000, reason: 'Document closed' }); sockets.delete(id); }
       owned.clear(); port.close();
     } else if (message?.type === 'http' && message.surface === 'preview') {
       if (pending.size >= 128 || typeof message.id !== 'string' || pending.has(message.id)) { port.postMessage({ type: 'http-error', id: message.id, message: 'Too many requests' }); return; }
-      const timer = setTimeout(() => { pending.delete(message.id); port.postMessage({ type: 'http-error', id: message.id, message: 'Preview request timed out' }); }, httpTimeout(message.body, 5000));
+      const timer = setTimeout(() => cancelRequest(message.id, 'Preview request timed out'), httpTimeout(message.body, 5000));
       pending.set(message.id, { port, timer, once: false }); broker.postMessage(message, message.body instanceof ArrayBuffer ? [message.body] : []);
     } else if (message?.type === 'ws-open') {
       if (sockets.size >= 32 || typeof message.id !== 'string' || message.id.length > 80 || sockets.has(message.id)) { port.postMessage({ type: 'ws-close', id: message.id, code: 1008, reason: 'Verbindungslimit erreicht.' }); return; }

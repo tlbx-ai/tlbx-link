@@ -138,12 +138,13 @@
   }
   function remoteUrl(value) { const path = pathFromUrl(value); return path === null || path.startsWith('/__connect/') ? value : prefix + path + new URL(value, location.href).hash; }
   const socketBridge = window.__tlbxSocketBridgeFactory({ send, resolve: value => { const path = pathFromUrl(value); return path === null ? null : { path }; } });
-  function requestPreview(message) {
+  function requestPreview(message, onStream = null) {
     if (http.size >= 128) return Promise.reject(new Error('Too many preview requests'));
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { http.delete(id); reject(new Error('Preview request timed out')); }, httpTimeout(message.body, 10000));
-      http.set(id, { resolve, reject, timer }); send({ ...message, type: 'http', id, surface: 'preview' });
+      http.set(id, { resolve, reject, timer, onStream, head: null, chunks: null, totalBytes: 0 });
+      send({ ...message, type: 'http', id, surface: 'preview', acceptStream: true });
     });
   }
   port.onmessage = event => {
@@ -163,6 +164,23 @@
         workspaceState = { name: message.name.slice(0, 100), path: message.path, detailsAvailable, details }; renderWorkspaceControls();
         if (restored) { transportLost = false; window.dispatchEvent(new Event('tlbx-link-restored')); }
       }
+      return;
+    }
+    if (message.type === 'http-head' || message.type === 'http-chunk') {
+      const entry = http.get(message.id); if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => { http.delete(message.id); entry.reject(new Error('Preview stream timed out')); }, 30000);
+      if (entry.onStream) { entry.onStream(message); return; }
+      if (message.type === 'http-head') { entry.head = message; entry.chunks = []; entry.totalBytes = 0; }
+      else if (entry.chunks && message.chunk instanceof ArrayBuffer) { entry.chunks.push(new Uint8Array(message.chunk)); entry.totalBytes += message.chunk.byteLength; }
+      return;
+    }
+    if (message.type === 'http-end') {
+      const entry = http.get(message.id); if (!entry) return; http.delete(message.id); clearTimeout(entry.timer);
+      if (entry.onStream) { entry.onStream(message); entry.resolve(null); return; }
+      const merged = new Uint8Array(entry.totalBytes || 0); let offset = 0;
+      for (const chunk of entry.chunks || []) { merged.set(chunk, offset); offset += chunk.byteLength; }
+      entry.resolve({ type: 'http-result', id: message.id, status: entry.head?.status || 200, headers: entry.head?.headers || {}, body: merged.buffer });
       return;
     }
     if (message.type === 'http-result' || message.type === 'http-error') {
@@ -231,7 +249,13 @@
     previewPort.onmessage = async event => {
       const message = event.data;
       if (message?.type === 'http') {
-        try { const response = await requestPreview({ method: message.method, path: message.path, headers: message.headers, body: message.body, previewRouteKey: routeKey }); previewPort.postMessage({ ...response, id: message.id }, response.body instanceof ArrayBuffer ? [response.body] : []); }
+        try {
+          const response = await requestPreview(
+            { method: message.method, path: message.path, headers: message.headers, body: message.body, previewRouteKey: routeKey },
+            streamMsg => previewPort.postMessage({ ...streamMsg, id: message.id }, streamMsg.chunk instanceof ArrayBuffer ? [streamMsg.chunk] : []),
+          );
+          if (response) previewPort.postMessage({ ...response, id: message.id }, response.body instanceof ArrayBuffer ? [response.body] : []);
+        }
         catch (error) { previewPort.postMessage({ type: 'http-error', id: message.id, message: error.message }); }
       } else if (message?.type === 'ws-open') {
         if (previewSockets.size >= 32 || typeof message.id !== 'string' || previewSockets.has(message.id)) { previewPort.postMessage({ type: 'ws-close', id: message.id, code: 1008, reason: 'Socket limit reached' }); return; }

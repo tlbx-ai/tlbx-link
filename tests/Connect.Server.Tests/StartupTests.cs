@@ -5,11 +5,27 @@ namespace Connect.Server.Tests;
 public sealed partial class BackendTests
 {
     [Fact]
-    public async Task ShellAndModulesRequireRevalidationIncludingConditionalResponses()
+    public async Task DeepLinkPreparesWorkspaceWithoutFlashingTheOverview()
     {
         var webRoot = Path.GetFullPath("../../../../../src/Connect.Server/wwwroot", AppContext.BaseDirectory);
         await using var app = await TestApp.StartAsync(webRoot: webRoot);
-        foreach (var path in new[] { "/", "/__connect/start.js", "/__connect/app.js?v=44", "/__connect/keys.js?v=44", "/__connect/link-crypto.js?v=44", "/sw.js", "/manifest.webmanifest" })
+        using var response = await app.Client.GetAsync("/example");
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("<https://workspace.connect.test>; rel=preconnect", response.Headers.GetValues("Link"));
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("""id="overview-view" class="hidden">""", html);
+        Assert.Contains("""id="connect-status" role="status"></div>""", html);
+        Assert.Contains("""href="">Retry</a>""", html);
+        Assert.Contains("""id="btn-cancel-connect" href="/">""", html);
+        Assert.DoesNotContain("Connecting…", html);
+    }
+
+    [Fact]
+    public async Task ShellAndV3ModulesRequireRevalidationIncludingConditionalResponses()
+    {
+        var webRoot = Path.GetFullPath("../../../../../src/Connect.Server/wwwroot", AppContext.BaseDirectory);
+        await using var app = await TestApp.StartAsync(webRoot: webRoot);
+        foreach (var path in new[] { "/", "/__connect/v3-crypto.js", "/__connect/v3-store.js", "/__connect/v3-security.js", "/__connect/qr.js", "/__connect/v3-bridge.js", "/__connect/v3-superstructure.js", "/__connect/timings.js", "/sw.js", "/manifest.webmanifest" })
         {
             using var response = await app.Client.GetAsync(path);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);

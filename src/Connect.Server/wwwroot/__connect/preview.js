@@ -26,6 +26,15 @@ async function start() {
       childFrame.src = `/p/${connectionId}/${encodeURIComponent(previewRouteKey)}${path.pathname}${path.search}${path.hash}`;
       childFrame.addEventListener('load', () => { document.querySelector('#loading').hidden = true; });
       document.querySelector('#host').replaceChildren(childFrame);
+    } else if (message.type === 'http-head' || message.type === 'http-chunk') {
+      const entry = pending.get(message.id); if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => { pending.delete(message.id); entry.port.postMessage({ type: 'http-error', id: message.id, message: 'Preview stream timed out' }); if (entry.once) entry.port.close(); }, 30000);
+      if (message.type === 'http-head') reportPreviewFailure(message, entry);
+      entry.port.postMessage(message, message.chunk instanceof ArrayBuffer ? [message.chunk] : []);
+    } else if (message.type === 'http-end') {
+      const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); clearTimeout(entry.timer);
+      entry.port.postMessage(message); if (entry.once) entry.port.close();
     } else if (message.type === 'http-result' || message.type === 'http-error') {
       const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); clearTimeout(entry.timer);
       reportPreviewFailure(message, entry);
