@@ -19,6 +19,10 @@ async function fetchWorkspaceOrigin() {
     const response = await fetch('/api/config', { signal: AbortSignal.timeout(10000) });
     if (!response.ok) return null;
     const cfg = await response.json();
+    const versionEl = document.getElementById('app-version');
+    if (versionEl && typeof cfg.version === 'string' && cfg.version.trim()) {
+      versionEl.textContent = `v${cfg.version.trim().replace(/^v/i, '')}`;
+    }
     return new URL(cfg.publicOrigin).origin === origin ? new URL(cfg.workspaceOrigin).origin : null;
   } catch { return null; }
 }

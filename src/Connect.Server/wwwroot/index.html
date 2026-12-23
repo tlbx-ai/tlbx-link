@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>tlbx Link</title>
-  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=49" />
+  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=50" />
   <link rel="modulepreload" href="/__connect/v3-crypto.js" />
   <link rel="modulepreload" href="/__connect/v3-store.js" />
   <link rel="modulepreload" href="/__connect/v3-security.js?v=47" />
@@ -38,7 +38,9 @@
     .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: 0.09em; text-transform: lowercase; font-size: 16px; }
     .brand img { width: 28px; height: 28px; display: block; }
     .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .content { width: 100%; max-width: 820px; margin: 24px auto; padding: 0 20px 48px; }
+    .content { width: 100%; max-width: 820px; margin: 24px auto; padding: 0 20px 48px; flex: 1 0 auto; }
+    .overview-footer { display: flex; justify-content: flex-end; padding: 8px 18px 12px; }
+    .app-version { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--muted); opacity: 0.65; letter-spacing: 0.02em; }
     .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 10px; margin-bottom: 18px; font-size: 12px; flex-wrap: wrap; }
     .banner-temp { background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; }
     .banner-backup { background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.35); color: #bfdbfe; }
@@ -155,6 +157,7 @@
       </div>
     </header>
     <main id="scopes-root" class="content"></main>
+    <footer class="overview-footer"><span id="app-version" class="app-version" aria-label="Version"></span></footer>
   </div>
 
   <div id="workspace-view">
@@ -193,6 +196,6 @@
     </div>
   </div>
 
-  <script type="module" src="/__connect/v3-superstructure.js?v=49"></script>
+  <script type="module" src="/__connect/v3-superstructure.js?v=50"></script>
 </body>
 </html>

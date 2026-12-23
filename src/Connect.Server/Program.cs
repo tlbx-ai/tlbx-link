@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Threading.RateLimiting;
 using Connect.Server;
 using Connect.Server.Data;
@@ -125,12 +126,14 @@ public static class ConnectApplication
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30), KeepAliveTimeout = TimeSpan.FromSeconds(30) });
         app.UseRateLimiter();
         app.MapScopeEndpoints();
+        var appVersion = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0]
+            ?? typeof(Program).Assembly.GetName().Version?.ToString(3);
         app.MapGet("/api/config", (HttpContext http) =>
         {
             var origins = settings.ResolveOrigins(http.Request.Host);
             return origins is null ? Results.NotFound() : Results.Ok(new
             {
-                origins.PublicOrigin, origins.WorkspaceOrigin, origins.PreviewOrigin
+                origins.PublicOrigin, origins.WorkspaceOrigin, origins.PreviewOrigin, version = appVersion
             });
         });
         app.MapGet("/api/health", () => Results.Ok(new

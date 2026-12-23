@@ -17,7 +17,12 @@ public sealed partial class BackendTests
         Assert.Contains("""id="connect-status" role="status"></div>""", html);
         Assert.Contains("""href="">Retry</a>""", html);
         Assert.Contains("""id="btn-cancel-connect" href="/">""", html);
+        Assert.Contains("""id="app-version" class="app-version" aria-label="Version">""", html);
         Assert.DoesNotContain("Connecting…", html);
+        using var configResponse = await app.Client.GetAsync("/api/config");
+        configResponse.EnsureSuccessStatusCode();
+        var configJson = await configResponse.Content.ReadAsStringAsync();
+        Assert.Contains("\"version\":\"", configJson);
     }
 
     [Fact]
