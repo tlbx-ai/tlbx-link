@@ -1,4 +1,4 @@
-// Link v3 Launcher & Scope Overview for lnk.tlbx.ai.
+// Link v3 Launcher & Scope Overview.
 // Overview handles scope provisioning, QR/code pairing, device visibility, and picking a computer.
 // Clicking an online computer transitions immediately to full-viewport tlbx workspace.html.
 import { connectionTiming } from './timings.js';
@@ -13,6 +13,9 @@ import {
 } from './v3-bridge.js?v=49';
 
 const origin = window.location.origin;
+const hostLabel = window.location.host || 'this Link server';
+const secOriginHostEl = document.getElementById('sec-origin-host');
+if (secOriginHostEl) secOriginHostEl.textContent = hostLabel;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 async function fetchWorkspaceOrigin() {
   try {
@@ -313,7 +316,7 @@ function openCreateScopeModal() {
        <label for="m-scope-name">Scope name</label>
        <input id="m-scope-name" type="text" placeholder="e.g. Personal or Work" />
      </div>
-     <p class="hint">Your scope admin key and PQ secret are generated locally in this browser. Only the public fingerprint is registered on <code>lnk.tlbx.ai</code>.</p>`,
+     <p class="hint">Your scope admin key and PQ secret are generated locally in this browser. Only the public fingerprint is registered on <code>${escapeHtml(hostLabel)}</code>.</p>`,
     `<button id="m-cancel" class="secondary" type="button">Cancel</button>
      <button id="m-submit" class="primary" type="button">Create Scope</button>`,
   );
@@ -331,7 +334,7 @@ function openCreateScopeModal() {
         [
           'Generating P-256 identity & 256-bit PQ key material locally in this browser…',
           'Signing scope proof & computing local fingerprint…',
-          'Registering public key fingerprint only on lnk.tlbx.ai…',
+          `Registering public key fingerprint only on ${hostLabel}…`,
         ],
         () => createScopeFlow(name),
       );
@@ -532,7 +535,7 @@ async function openUnifiedPairModal(scopeId, kind) {
     [
       'Generating single-use P-256 pairing key locally in this browser…',
       'Signing pairing grant locally (private key never sent to server)…',
-      'Registering single-use pairing ID on lnk.tlbx.ai…',
+      `Registering single-use pairing ID on ${hostLabel}…`,
     ],
     () => issueInviteInternal(scopeId, rt.entry.adminPriv, rt.entry.scopePub, metaRaw, scopeName, kind),
     { fingerprintHint: scopeFingerprints.get(scopeId) },
@@ -582,7 +585,7 @@ async function openUnifiedPairModal(scopeId, kind) {
      </div>
      <details class="tech-details">
        <summary>Manual pairing token (fallback)</summary>
-       <p class="hint" style="margin:8px 0 4px;">Single-use · valid 15 min · paste into ${isComputer ? 'local tlbx → Link → Connect' : 'lnk.tlbx.ai → Restore'}:</p>
+       <p class="hint" style="margin:8px 0 4px;">Single-use · valid 15 min · paste into ${isComputer ? 'local tlbx → Link → Connect' : `${escapeHtml(hostLabel)} → Restore`}:</p>
        <pre class="keybox">${escapeHtml(token)}</pre>
        <button id="m-copy" class="secondary" type="button">Copy Token</button>
      </details>`,
@@ -699,7 +702,7 @@ async function openApproveDeviceModal(initialCode = '', expectedPubHash = null, 
     carriedInvite ? 'Deliver Key Courier to Computer' : 'Approve Device or Computer',
     `<div class="field">
        <label for="m-pair-code">Pairing code from the target device or computer</label>
-       <input id="m-pair-code" type="text" placeholder="XXXX-XXXX or https://lnk.tlbx.ai/p/..." value="${escapeHtml(initialCode)}" />
+       <input id="m-pair-code" type="text" placeholder="XXXX-XXXX or ${escapeHtml(origin)}/p/..." value="${escapeHtml(initialCode)}" />
      </div>
      <div id="m-pair-details" class="hidden"></div>`,
     `<button id="m-cancel" class="secondary" type="button">Cancel</button>
@@ -755,7 +758,7 @@ async function openApproveDeviceModal(initialCode = '', expectedPubHash = null, 
         openModal(
           `Computer Waiting · ${info.deviceHint}`,
           `<p class="hint" style="color:var(--text);line-height:1.5;margin-bottom:10px;"><strong>${escapeHtml(info.deviceHint)}</strong> (<code>${escapeHtml(info.code)}</code>) is remembered in this browser's Key Courier.</p>
-           <p class="hint">Now open an Admin browser on <code>lnk.tlbx.ai</code> → <strong>+ Pair Computer</strong> and scan its <strong>Key Courier QR</strong> with this device — they will connect automatically.</p>`,
+           <p class="hint">Now open an Admin browser on <code>${escapeHtml(hostLabel)}</code> → <strong>+ Pair Computer</strong> and scan its <strong>Key Courier QR</strong> with this device — they will connect automatically.</p>`,
           `<button id="m-ok-wait" class="primary" type="button">Got It</button>`,
         );
         $('m-ok-wait').onclick = closeModal;
@@ -1526,7 +1529,7 @@ function renderOverview() {
         </div>
         <details class="tech-details">
           <summary>How pairing stays zero-knowledge</summary>
-          <p style="margin:6px 0 0;line-height:1.45;">This browser generates an ephemeral <code>P-256 ECDH</code> keypair. Only the public key and encrypted grant pass through <code>lnk.tlbx.ai</code> for at most 3 minutes; private device keys never leave your device.</p>
+          <p style="margin:6px 0 0;line-height:1.45;">This browser generates an ephemeral <code>P-256 ECDH</code> keypair. Only the public key and encrypted grant pass through <code>${escapeHtml(hostLabel)}</code> for at most 3 minutes; private device keys never leave your device.</p>
         </details>
       </section>
     </div>`;
@@ -1541,7 +1544,7 @@ function renderOverview() {
         try {
           const auth = await securityV3.authenticatePasskeyForPrf(origin);
           const resp = await fetch(`/api/v3/vault/${auth.vaultId}`);
-          if (!resp.ok) throw new Error('No encrypted vault found for this Passkey on lnk.tlbx.ai.');
+          if (!resp.ok) throw new Error(`No encrypted vault found for this Passkey on ${hostLabel}.`);
           const { ciphertext } = await resp.json();
           const vault = await cryptoV3.decryptOpaque(auth.encKey, `tlbx-link/v3/vault|${origin}|${auth.vaultId}`, ciphertext);
           if (!Array.isArray(vault?.recoveryKeys) || vault.recoveryKeys.length === 0) {

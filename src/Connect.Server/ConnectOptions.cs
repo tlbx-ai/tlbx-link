@@ -9,6 +9,9 @@ public sealed class ConnectOptions
     public string TurnSecret { get; set; } = "";
     public string[] TurnUrls { get; set; } = [];
     public string[] StunUrls { get; set; } = [];
+    public bool EnableGeoIp { get; set; } = true;
+    public string[] KnownProxies { get; set; } = [];
+    public string[] KnownNetworks { get; set; } = [];
     // Optional stable, human-readable links keyed by the public device ID.
     // Disclosed only to holders of the vault token, never as a public inventory.
     public Dictionary<string, string> DeviceLinks { get; set; } = [];

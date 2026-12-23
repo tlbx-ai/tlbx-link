@@ -9,6 +9,7 @@
     "Connect__StunUrls__0": "stun:link.example.com:3478",
     "Connect__TurnUrls__0": "turn:link.example.com:3478?transport=udp",
     "Connect__TurnUrls__1": "turns:link.example.com:5349?transport=tcp",
-    "Connect__TurnSecret": "replace-with-at-least-32-random-characters"
+    "Connect__TurnSecret": "replace-with-at-least-32-random-characters",
+    "Connect__EnableGeoIp": "false"
   }
 }

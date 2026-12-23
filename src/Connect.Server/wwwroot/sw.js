@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v70';
+const CACHE = 'tlbx-connect-shell-v71';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -23,7 +23,7 @@ const SHELL = [
   '/__connect/v3-security.js',
   '/__connect/qr.js',
   '/__connect/v3-bridge.js?v=49',
-  '/__connect/v3-superstructure.js?v=50',
+  '/__connect/v3-superstructure.js?v=51',
   '/__connect/timings.js',
   '/__connect/app.css',
   '/__connect/icon.svg',
@@ -32,7 +32,7 @@ const SHELL = [
   '/workspace.html',
   '/__connect/workspace.js?v=46',
   '/__connect/workspace.css',
-  '/__connect/bridge.js?v=47',
+  '/__connect/bridge.js?v=48',
   '/__connect/socket-bridge.js?v=47',
   '/manifest.webmanifest',
 ];
@@ -236,7 +236,7 @@ async function remoteFetch(event) {
     const configuration = await configurationReady;
     if (!configuration || new URL(configuration.workspaceOrigin).origin !== self.location.origin) throw new Error('Ungültige Arbeitsplatz-Konfiguration.');
     const previewOrigin = new URL(configuration.previewOrigin).origin;
-    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=47"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=47" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
+    const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=47"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=48" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
     html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
     data = new TextEncoder().encode(html);
     resultHeaders.set('Content-Security-Policy', `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' blob: ${previewOrigin}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${new URL(configuration.publicOrigin).origin}`);

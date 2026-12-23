@@ -45,8 +45,19 @@ public static class ConnectApplication
             options.TurnSecret = settings.TurnSecret;
             options.TurnUrls = settings.TurnUrls;
             options.StunUrls = settings.StunUrls;
+            options.EnableGeoIp = settings.EnableGeoIp;
+            options.KnownProxies = settings.KnownProxies;
+            options.KnownNetworks = settings.KnownNetworks;
             options.DeviceLinks = settings.DeviceLinks;
         });
+        var parsedProxies = settings.KnownProxies
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => IPAddress.TryParse(x.Trim(), out var ip) ? ip : throw new InvalidOperationException($"Invalid Connect:KnownProxies entry '{x}'."))
+            .ToArray();
+        var parsedNetworks = settings.KnownNetworks
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => System.Net.IPNetwork.TryParse(x.Trim(), out var net) ? net : throw new InvalidOperationException($"Invalid Connect:KnownNetworks CIDR entry '{x}'."))
+            .ToArray();
         builder.Services.Configure<ForwardedHeadersOptions>(options =>
         {
             options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -55,6 +66,8 @@ public static class ConnectApplication
             options.KnownProxies.Clear();
             options.KnownProxies.Add(IPAddress.Loopback);
             options.KnownProxies.Add(IPAddress.IPv6Loopback);
+            foreach (var proxy in parsedProxies) options.KnownProxies.Add(proxy);
+            foreach (var network in parsedNetworks) options.KnownIPNetworks.Add(network);
         });
         builder.Services.AddDbContext<ConnectDbContext>(options => options.UseSqlite($"Data Source={Path.Combine(settings.DataDirectory, "link.db")}"));
         builder.Services.TryAddSingleton(TimeProvider.System);

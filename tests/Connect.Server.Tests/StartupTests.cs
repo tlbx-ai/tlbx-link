@@ -43,4 +43,36 @@ public sealed partial class BackendTests
             Assert.True(unchanged.Headers.CacheControl?.NoCache);
         }
     }
+
+    [Fact]
+    public async Task PortalAssetsDoNotHardcodePublicLinkDomain()
+    {
+        var webRoot = Path.GetFullPath("../../../../../src/Connect.Server/wwwroot", AppContext.BaseDirectory);
+        foreach (var rel in new[] { "index.html", "__connect/v3-superstructure.js", "__connect/bridge.js" })
+        {
+            var content = await File.ReadAllTextAsync(Path.Combine(webRoot, rel));
+            Assert.DoesNotContain("lnk.tlbx.ai", content, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task CustomProxyNetworksAndDisabledGeoIpAreAcceptedAndInvalidCidrFailsStartup()
+    {
+        await using var app = await TestApp.StartAsync(originSettings: new Dictionary<string, string?>
+        {
+            ["Connect:EnableGeoIp"] = "false",
+            ["Connect:KnownProxies:0"] = "10.0.0.2",
+            ["Connect:KnownNetworks:0"] = "172.16.0.0/12",
+        });
+        using var resp = await app.Client.GetAsync("/api/health");
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var _ = await TestApp.StartAsync(originSettings: new Dictionary<string, string?>
+            {
+                ["Connect:KnownNetworks:0"] = "not-a-cidr",
+            });
+        });
+    }
 }

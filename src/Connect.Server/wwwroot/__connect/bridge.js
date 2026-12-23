@@ -12,7 +12,7 @@
   // hosts every lookup uses tlbx's catalogs and its selected settings language.
   const fallbackText = Object.freeze({
     machine: 'Computer', connection: 'Connection', switch: 'Switch computer', details: 'Connection details',
-    update: 'This session does not yet send connection details. Reload lnk.tlbx.ai and reconnect. Your saved access keys are retained.',
+    update: 'This session does not yet send connection details. Reload this Link portal and reconnect. Your saved access keys are retained.',
     route: 'Route', mode: 'Mode', source: 'Source', target: 'Target', encryption: 'Protection', identity: 'Identity', signaling: 'Signaling',
     explanation: 'Selected ICE endpoints as reported by the browser. With TURN these may be relay addresses. Hidden IPs are not inferred.',
     typeUnknown: 'Unknown type', direct: 'Connected directly', relay: 'Connected via relay', closed: 'Disconnected',

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 
 namespace Connect.Server.Scopes;
 
@@ -9,7 +10,7 @@ namespace Connect.Server.Scopes;
 /// Best-effort, non-blocking GeoIP + User-Agent summary helper for browser session visibility.
 /// Caches lookups in memory for 24h (bounded to 1024 entries) and never blocks WebSocket auth.
 /// </summary>
-public sealed class GeoIpResolver(IHttpClientFactory httpFactory, ILogger<GeoIpResolver> logger)
+public sealed class GeoIpResolver(IHttpClientFactory httpFactory, IOptions<ConnectOptions> options, ILogger<GeoIpResolver> logger)
 {
     private const int MaximumCacheEntries = 1024;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(24);
@@ -76,6 +77,7 @@ public sealed class GeoIpResolver(IHttpClientFactory httpFactory, ILogger<GeoIpR
 
     public async Task<string?> ResolveLocationAsync(IPAddress? address, CancellationToken ct)
     {
+        if (!options.Value.EnableGeoIp) return null;
         if (address is null) return null;
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (IsPrivateOrLoopback(address)) return "Local network";
