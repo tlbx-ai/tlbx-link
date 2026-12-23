@@ -14,8 +14,13 @@ import {
 
 const origin = window.location.origin;
 const hostLabel = window.location.host || 'this Link server';
+const defaultPageTitle = 'tlbx Link';
 const secOriginHostEl = document.getElementById('sec-origin-host');
 if (secOriginHostEl) secOriginHostEl.textContent = hostLabel;
+function setPageTitle(label) {
+  const clean = String(label ?? '').trim();
+  document.title = clean || defaultPageTitle;
+}
 const decoder = new TextDecoder('utf-8', { fatal: true });
 async function fetchWorkspaceOrigin() {
   try {
@@ -157,6 +162,7 @@ function showOverview({ updateHistory = true } = {}) {
     endSession(activeSession);
     activeSession = null;
   }
+  setPageTitle();
   hideReconnectBadge();
   $('workspace-view').classList.add('hidden');
   renderOverview();
@@ -1384,7 +1390,12 @@ async function upsertPeer(rt, scopePubBytes, raw) {
 async function decryptPeerRecord(rt, peer, recordB64) {
   try {
     const rec = await cryptoV3.decryptOpaque(rt.entry.metaKey, `tlbx-link/v3/record|${origin}|${rt.entry.scopeId}|${peer.nodeId}`, recordB64);
-    if (rec?.name) peer.name = rec.name;
+    if (rec?.name) {
+      peer.name = rec.name;
+      if (activeSession?.scopeId === rt.entry.scopeId && activeSession?.peerNodeId === peer.nodeId) {
+        setPageTitle(peer.name);
+      }
+    }
     if (rec?.os) peer.os = rec.os;
     if (rec?.temporary) peer.temporary = true;
   } catch {}
@@ -1976,6 +1987,7 @@ function requestPeerTunnel(scopeId, peerNodeId, { updateHistory = true, hostRela
       try { history.pushState({ scopeId, peerNodeId }, '', path); } catch {}
     }
   }
+  setPageTitle(peer.name);
   showConnecting();
   session.needsReconnect = true;
   if (rt.ws.readyState !== WebSocket.OPEN || !rt.readyReceived || !peer.online) {
@@ -2354,6 +2366,7 @@ window.addEventListener('popstate', () => {
     showOverview({ updateHistory: false });
     deepLinkTarget = target;
     deepLinkConnecting = false;
+    setPageTitle(target.raw || target.boxSlug);
     showConnecting();
     tryResolveDeepLink();
   }
@@ -2363,8 +2376,12 @@ window.addEventListener('popstate', () => {
   pendingPairingLink = parsePairingDeepLink(window.location.pathname, window.location.hash);
   pendingCourierLink = pendingPairingLink ? null : parseCourierDeepLink(window.location.pathname, window.location.hash);
   deepLinkTarget = (pendingPairingLink || pendingCourierLink) ? null : parseDeepLink(window.location.pathname);
-  if (deepLinkTarget) showConnecting();
-  else showOverview({ updateHistory: false });
+  if (deepLinkTarget) {
+    setPageTitle(deepLinkTarget.raw || deepLinkTarget.boxSlug);
+    showConnecting();
+  } else {
+    showOverview({ updateHistory: false });
+  }
   const scopes = await store.listScopes();
   await Promise.all(scopes.map(entry => ensureScopeFingerprint(entry)));
   for (const entry of scopes) connectScopeSocket(entry);
