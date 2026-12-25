@@ -2186,9 +2186,9 @@ async function startPeerWebRtc(rt, msg) {
           if (local && remote) {
             sigState.path = local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
           }
-          sigState.hostPair = local?.candidateType === 'host' && remote?.candidateType === 'host'
-            && local.protocol === 'udp' && remote.protocol === 'udp';
-          if (sigState.hostPair && Number.isInteger(local.priority)) sigState.localPriority = local.priority;
+          sigState.hostPair = local?.protocol === 'udp' && remote?.protocol === 'udp'
+            && local.candidateType !== 'relay' && remote.candidateType !== 'relay';
+          if (sigState.hostPair && local.candidateType === 'host' && Number.isInteger(local.priority)) sigState.localPriority = local.priority;
           if (!session.needsReconnect) rememberPath(session);
           console.info('[v3] selected ICE path:', peer.name, `${local?.candidateType}/${local?.protocol} <-> ${remote?.candidateType}/${remote?.protocol}`);
           if (pair.currentRoundTripTime > 0) {
