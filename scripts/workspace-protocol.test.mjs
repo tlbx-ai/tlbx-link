@@ -666,3 +666,34 @@ test('A silent tunnel that answers late is reported as recovered', async t => {
   await t.waitFor(() => assert.deepEqual(recovered, [first.dc]));
   assert.deepEqual(types(), ['connected']);
 });
+
+test('Remote ICE winner is applied first and unroutable link-local/virtual host candidates are deferred', async t => {
+  const box = await openSavedBox(t, 123);
+  const { scopeId, nodeId, socket, sent, hints, cancel } = box;
+  try {
+    hints.set('tlbx-link-v3:recent-direct', JSON.stringify({
+      scopeId, nodeId, priority: 123, remoteAddress: '192.168.178.105', remoteType: 'host', at: Date.now(),
+    }));
+    cancel();
+    sent.length = 0;
+    window.dispatchEvent(new Event('popstate'));
+    await t.waitFor(() => assert.equal(sent.length, 1));
+    socket.receive({ type: 'peer_connect', role: 'initiator', peerNodeId: nodeId, requestId: sent[0].requestId, connectionId: 'ice-prio' });
+    await t.waitFor(() => assert.equal(sent.at(-1)?.type, 'offer'));
+    const added = [];
+    box.pc.setRemoteDescription = async desc => { box.pc.remoteDescription = desc; };
+    box.pc.addIceCandidate = async cand => { added.push(cand.candidate); };
+    socket.receive({ type: 'answer', connectionId: 'ice-prio', sdp: 'v=0' });
+    await t.waitFor(() => assert.ok(box.pc.remoteDescription));
+    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:1 1 udp 2122260223 172.30.208.1 50001 typ host' });
+    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:2 1 udp 2122260222 fe80::1 50002 typ host' });
+    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:3 1 udp 2122260221 192.168.178.105 50003 typ host' });
+    await t.waitFor(() => assert.equal(added.length, 1));
+    assert.match(added[0], /192\.168\.178\.105/);
+    // Flushing releases routable adapters before link-local fallbacks.
+    window.dispatchEvent(new Event('online'));
+    await t.waitFor(() => assert.equal(added.length, 3));
+    assert.match(added[1], /172\.30\.208\.1/);
+    assert.match(added[2], /fe80::1/);
+  } finally { cancel(); }
+});

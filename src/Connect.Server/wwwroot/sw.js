@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v77';
+const CACHE = 'tlbx-connect-shell-v78';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -25,7 +25,7 @@ const SHELL = [
   '/__connect/v3-security.js?v=47',
   '/__connect/qr.js?v=1',
   '/__connect/v3-bridge.js?v=50',
-  '/__connect/v3-superstructure.js?v=53',
+  '/__connect/v3-superstructure.js?v=54',
   '/__connect/timings.js?v=1',
   '/__connect/app.css',
   '/__connect/icon.svg',
@@ -75,7 +75,7 @@ function startupAsset(request, path, client, connectionId, broker) {
     const bgMatch = /^\?v=(\d+)(?:&encoding=\d+)?$/.exec(query);
     if (bgMatch) {
       version = bgMatch[1];
-      asset = { destination: 'image', mime: /^image\/(?:webp|png|jpeg|avif)$/ };
+      asset = { destination: 'image', mime: /^image\/(?:webp|png|jpeg|avif)$/, versionedImage: true };
     }
   }
   if (!version || !asset || request.method !== 'GET' || (asset.destination && request.destination !== asset.destination && !(pathname === '/api/settings/background-image' && request.destination === '')) ||
@@ -86,7 +86,7 @@ function startupAsset(request, path, client, connectionId, broker) {
   const deviceId = new URL(broker.url).searchParams.get('deviceId');
   if (!/^[a-f0-9]{32}$/.test(deviceId || '')) return null;
   // A single slot per asset and host. The fingerprint comes from the freshly loaded native document.
-  return { key: `${self.location.origin}/__connect/workspace-assets/${deviceId}${pathname}`, version, mime: asset.mime };
+  return { key: `${self.location.origin}/__connect/workspace-assets/${deviceId}${pathname}`, version, mime: asset.mime, versionedImage: asset.versionedImage === true };
 }
 function isAssetValidator(value) {
   return /^(?:W\/)?"[\x21\x23-\x7e]{1,128}"$/.test(value || '');
@@ -176,10 +176,10 @@ async function remoteFetch(event) {
     try {
       assetCache = await caches.open(WORKSPACE_ASSETS);
       const hit = await assetCache.match(asset.key);
-      if (hit?.headers.get(ASSET_VERSION_HEADER) === asset.version && isAssetValidator(hit.headers.get('etag'))) {
-        // Content-hashed immutable assets (?v=<12-hex>) never change for the same hash:
-        // serve directly from Cache API with zero tunnel roundtrips. New versions stamp a new ?v= hash.
-        if (hit.headers.get(ASSET_IMMUTABLE_HEADER) === '1') {
+      if (hit?.headers.get(ASSET_VERSION_HEADER) === asset.version && (asset.versionedImage || isAssetValidator(hit.headers.get('etag')))) {
+        // Content-hashed immutable assets (?v=<12-hex>) and version-stamped background images (?v=<ticks>)
+        // never change for the same version: serve directly from Cache API with zero tunnel roundtrips.
+        if (hit.headers.get(ASSET_IMMUTABLE_HEADER) === '1' || asset.versionedImage) {
           const hitHeaders = new Headers(hit.headers);
           hitHeaders.delete(ASSET_VERSION_HEADER);
           hitHeaders.delete(ASSET_IMMUTABLE_HEADER);
@@ -344,13 +344,18 @@ async function remoteFetch(event) {
     }
     return buildWorkspaceHtmlResponse(data, resultHeaders, connectionId, deviceId, publicOrigin, previewOrigin);
   }
-  if (assetCache && response.status === 200 && data?.byteLength > 0 && data.byteLength <= 5 * 1024 * 1024 && asset.mime.test(mime || '') &&
-      !redirect && !resultHeaders.has('content-disposition') && !resultHeaders.has('content-range') && isAssetValidator(resultHeaders.get('etag')) &&
-      cacheControl.includes('public') && !cacheControl.some(value => /^(?:private|no-store|no-cache)\b/.test(value)) &&
-      /^(?:accept-encoding)?$/i.test(resultHeaders.get('vary') || '')) {
+  const canCacheImmutableAsset = assetCache && response.status === 200 && data?.byteLength > 0 && data.byteLength <= 5 * 1024 * 1024 && asset.mime.test(mime || '') &&
+      !redirect && !resultHeaders.has('content-disposition') && !resultHeaders.has('content-range') && (
+        asset.versionedImage || (
+          isAssetValidator(resultHeaders.get('etag')) &&
+          cacheControl.includes('public') && !cacheControl.some(value => /^(?:private|no-store|no-cache)\b/.test(value)) &&
+          /^(?:accept-encoding)?$/i.test(resultHeaders.get('vary') || '')
+        )
+      );
+  if (canCacheImmutableAsset) {
     const headers = new Headers(resultHeaders);
     headers.set(ASSET_VERSION_HEADER, asset.version);
-    if (cacheControl.includes('immutable')) headers.set(ASSET_IMMUTABLE_HEADER, '1');
+    if (cacheControl.includes('immutable') || asset.versionedImage) headers.set(ASSET_IMMUTABLE_HEADER, '1');
     event.waitUntil(assetCache.put(asset.key, new Response(data, { headers })).catch(() => {}));
   }
   return new Response(request.method === 'HEAD' || [204, 205, 304].includes(response.status) ? null : data, { status: response.status, headers: resultHeaders });

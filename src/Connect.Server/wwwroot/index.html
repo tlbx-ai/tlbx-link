@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>tlbx Link</title>
-  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=53" />
+  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=54" />
   <link rel="modulepreload" href="/__connect/v3-crypto.js?v=1" />
   <link rel="modulepreload" href="/__connect/v3-store.js?v=1" />
   <link rel="modulepreload" href="/__connect/v3-security.js?v=47" />
@@ -81,11 +81,13 @@
     #workspace-view { position: fixed; inset: 0; background: var(--bg); z-index: 20; }
     #workspace-host { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
     #connect-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: var(--bg); z-index: 25; }
+    #connect-overlay > img { animation: fade-reveal 0.25s ease 0.9s both; }
     #connect-status:empty { display: none; }
     #connect-actions { display: flex; gap: 8px; }
     #connect-actions a { text-decoration: none; color: var(--muted); padding: 6px 10px; }
-    #connect-status:empty + #connect-actions, #reconnect-badge { animation: reveal 0s 1.5s backwards; }
-    @keyframes reveal { from { visibility: hidden; } to { visibility: visible; } }
+    #connect-status:empty + #connect-actions { animation: fade-reveal 0.25s ease 3s both; }
+    #reconnect-badge { animation: fade-reveal 0.25s ease 2.5s both; }
+    @keyframes fade-reveal { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
     #reconnect-badge { position: fixed; bottom: 14px; right: 14px; z-index: 30; display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border-radius: 999px; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; font-size: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); backdrop-filter: blur(8px); }
     #reconnect-badge .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; flex-shrink: 0; animation: pulse 1.4s ease-in-out infinite; }
     #reconnect-badge button { background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: var(--muted); border-radius: 999px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
@@ -196,6 +198,6 @@
     </div>
   </div>
 
-  <script type="module" src="/__connect/v3-superstructure.js?v=53"></script>
+  <script type="module" src="/__connect/v3-superstructure.js?v=54"></script>
 </body>
 </html>

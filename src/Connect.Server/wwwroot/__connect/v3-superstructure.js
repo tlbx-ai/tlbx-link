@@ -24,11 +24,24 @@ function setPageTitle(label) {
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const wsOriginCacheKey = 'tlbx-link-v3:ws-origin';
 const deepLinkHintKey = 'tlbx-link-v3:deeplink-hints';
+function preconnectOrigin(targetOrigin) {
+  try {
+    if (!targetOrigin || !globalThis.document?.head || targetOrigin === origin) return;
+    const link = document.createElement('link');
+    link.rel = 'preconnect';
+    link.href = targetOrigin;
+    link.crossOrigin = 'anonymous';
+    document.head.appendChild(link);
+  } catch {}
+}
 async function fetchWorkspaceOrigin() {
   let cached = null;
   try {
     const raw = JSON.parse(localStorage.getItem(wsOriginCacheKey) || 'null');
-    if (raw && raw.publicOrigin === origin && typeof raw.workspaceOrigin === 'string') cached = raw.workspaceOrigin;
+    if (raw && raw.publicOrigin === origin && typeof raw.workspaceOrigin === 'string') {
+      cached = raw.workspaceOrigin;
+      preconnectOrigin(cached);
+    }
   } catch {}
   const live = (async () => {
     try {
@@ -113,7 +126,12 @@ function recentDirectPath(session) {
 function rememberPath(session) {
   if (session?.signal?.hostPair) {
     const value = JSON.stringify({
-      scopeId: session.scopeId, nodeId: session.peerNodeId, priority: session.signal.localPriority, at: Date.now(),
+      scopeId: session.scopeId,
+      nodeId: session.peerNodeId,
+      priority: session.signal.localPriority,
+      remoteAddress: session.signal.remoteAddress || undefined,
+      remoteType: session.signal.remoteType || undefined,
+      at: Date.now(),
     });
     try { sessionStorage.setItem(recentDirect, value); } catch {}
     try { safeLocalStorage()?.setItem(recentDirect, value); } catch {}
@@ -121,6 +139,28 @@ function rememberPath(session) {
     try { sessionStorage.removeItem(recentDirect); } catch {}
     try { safeLocalStorage()?.removeItem(recentDirect); } catch {}
   }
+}
+
+function normalizeIceAddress(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return trimmed || null;
+}
+
+function parseIceCandidateInfo(candidateLine) {
+  if (typeof candidateLine !== 'string') return null;
+  const parts = candidateLine.trim().split(/\s+/);
+  if (parts.length < 8) return null;
+  const protocol = (parts[2] || '').toLowerCase();
+  const ip = normalizeIceAddress(parts[4]);
+  const typIdx = parts.indexOf('typ');
+  const type = typIdx >= 0 && parts[typIdx + 1] ? parts[typIdx + 1].toLowerCase() : null;
+  return { ip, type, protocol };
+}
+
+function isUnroutableHostIp(ip) {
+  if (!ip) return false;
+  return /^fe[89ab][0-9a-f]:/i.test(ip) || /^169\.254\./.test(ip) || /^127\./.test(ip) || ip === '::1';
 }
 
 function deepLinkCacheKey(target) {
@@ -1253,7 +1293,7 @@ async function revokePeerNode(scopeId, targetNodeId) {
 }
 
 // --- Signaling & Presence (boxes only, no session list in Link UI) ---
-function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
+function connectScopeSocket(entry, failures = 0, earlyConnect = null, speculativeWs = null, fastHedge = false) {
   const prev = scopeRuntimes.get(entry.scopeId);
   prev?.close();
 
@@ -1261,17 +1301,19 @@ function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
   scopeRuntimes.set(entry.scopeId, runtime);
 
   const sockets = new Set();
-  const open = () => {
-    const ws = new WebSocket(origin.replace(/^http/, 'ws') + '/ws/v3/node');
+  const open = (reusedWs = null) => {
+    const ws = reusedWs || new WebSocket(origin.replace(/^http/, 'ws') + '/ws/v3/node');
     sockets.add(ws);
     runtime.ws ??= ws;
-    ws.onopen = () => {
+    const sendAuth = () => {
+      if (!sockets.has(ws) || ws.readyState !== WebSocket.OPEN) return;
       const authMsg = { type: 'auth', scopeId: entry.scopeId, nodeId: entry.nodeId, nodeToken: entry.nodeToken };
       if (earlyConnect && activeSession?.scopeId === entry.scopeId && activeSession.requestId === earlyConnect.requestId && !activeSession.signal) {
         authMsg.connectTarget = earlyConnect;
       }
       ws.send(JSON.stringify(authMsg));
     };
+    ws.onopen = sendAuth;
     // Apply presence changes after initial certificate checks, even on a busy scope.
     let messages = Promise.resolve();
     ws.onmessage = evt => {
@@ -1282,6 +1324,7 @@ function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
         for (const other of sockets) if (other !== ws) { sockets.delete(other); other.close(); }
       }
       clearTimeout(runtime.hedgeTimer);
+      clearTimeout(runtime.pingHedgeTimer);
       runtime.pendingPing = null;
       messages = messages.then(() => {
         if (scopeRuntimes.get(entry.scopeId) === runtime) return handleScopeMessage(runtime, JSON.parse(evt.data));
@@ -1292,6 +1335,7 @@ function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
       if (sockets.size > 0) { [runtime.ws] = sockets; return; }
       clearTimeout(runtime.readyTimer);
       clearTimeout(runtime.hedgeTimer);
+      clearTimeout(runtime.pingHedgeTimer);
       if (scopeRuntimes.get(entry.scopeId) !== runtime) return;
       const wasReady = runtime.readyReceived;
       runtime.readyReceived = false;
@@ -1307,17 +1351,19 @@ function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
         if (scopeRuntimes.get(entry.scopeId) === runtime) connectScopeSocket(runtime.entry, retry);
       }, delay);
     };
+    if (reusedWs && ws.readyState === WebSocket.OPEN) sendAuth();
   };
   runtime.close = () => {
     clearTimeout(runtime.readyTimer);
     clearTimeout(runtime.hedgeTimer);
+    clearTimeout(runtime.pingHedgeTimer);
     for (const ws of sockets) ws.close();
   };
-  open();
+  open(speculativeWs && speculativeWs.readyState < 2 ? speculativeWs : null);
   // A lost SYN or TLS packet can stall one attempt for seconds. Race a fresh one.
   runtime.hedgeTimer = setTimeout(() => {
     if (scopeRuntimes.get(entry.scopeId) === runtime && !runtime.readyReceived) open();
-  }, 1800);
+  }, fastHedge ? 500 : 1800);
   runtime.readyTimer = setTimeout(() => {
     if (scopeRuntimes.get(entry.scopeId) === runtime && !runtime.readyReceived) for (const ws of sockets) ws.close();
   }, 8000);
@@ -1821,6 +1867,7 @@ const isUsable = signal => signal.dc.readyState === 'open' && !['failed', 'close
 function closePeer(signal) {
   if (!signal) return;
   clearTimeout(signal.candidateTimer);
+  clearTimeout(signal.remoteFlushTimer);
   closeSignal(signal.rt, signal.connectionId);
   signal.pc.close();
 }
@@ -1928,8 +1975,12 @@ function armConnectWatchdog(session, rt, hostRelay) {
 function handleForegroundResume(source) {
   if (source === 'online' || source === 'network') {
     rememberPath(null);
-    if (activeSession?.directHint) delete activeSession.directHint.priority;
+    if (activeSession?.directHint) {
+      delete activeSession.directHint.priority;
+      delete activeSession.directHint.remoteAddress;
+    }
     activeSession?.signal?.flushCandidates?.();
+    activeSession?.signal?.flushRemoteCandidates?.();
   }
   const hiddenMs = hiddenAt ? Date.now() - hiddenAt : 0;
   if (document.visibilityState === 'visible') hiddenAt = 0;
@@ -1937,7 +1988,17 @@ function handleForegroundResume(source) {
   for (const rt of scopeRuntimes.values()) {
     const stalled = !rt.readyReceived && Date.now() - rt.startedAt > 2500;
     if (!rt.unauthorized && (stalled || rt.ws.readyState === WebSocket.CLOSED || rt.ws.readyState === WebSocket.CLOSING)) {
-      connectScopeSocket(rt.entry);
+      connectScopeSocket(rt.entry, 0, null, null, source === 'network' || source === 'online');
+    } else if (source === 'network' && !rt.unauthorized && rt.readyReceived && rt.ws.readyState === WebSocket.OPEN) {
+      // On a carrier/network handoff, probe signaling immediately and replace a half-open socket within 350ms.
+      rt.pendingPing = rt.lastPing = Date.now();
+      clearTimeout(rt.pingHedgeTimer);
+      rt.pingHedgeTimer = setTimeout(() => {
+        if (scopeRuntimes.get(rt.entry.scopeId) === rt && rt.pendingPing) {
+          connectScopeSocket(rt.entry, 0, null, null, true);
+        }
+      }, 350);
+      try { rt.ws.send('{"type":"ping"}'); } catch { connectScopeSocket(rt.entry, 0, null, null, true); }
     }
   }
   if (!session || session.failed) return;
@@ -1966,7 +2027,8 @@ function handleForegroundResume(source) {
       rt.pendingPing = rt.lastPing = now;
       try { rt.ws.send('{"type":"ping"}'); } catch { /* The tunnel can still be healthy. */ }
     }
-    session.bridge.probeHealth(session.probeTimeout);
+    const probeBudget = hiddenMs > 0 && hiddenMs < 3000 ? Math.max(1000, session.probeTimeout) : session.probeTimeout;
+    session.bridge.probeHealth(probeBudget);
   }
 }
 
@@ -2124,7 +2186,8 @@ async function startPeerWebRtc(rt, msg) {
   const authReassembler = new ConnectFrameReassembler();
   const sigState = session.signal = {
     rt, connectionId: msg.connectionId, session, hostRelay, pc, dc,
-    offerSent: false, localCandidates: [], remoteCandidates: [],
+    offerSent: false, localCandidates: [], remoteCandidates: [], deferredRemote: [],
+    preferredRemote: normalizeIceAddress(session.directHint?.remoteAddress),
   };
 
   armConnectWatchdog(session, rt, hostRelay);
@@ -2133,6 +2196,47 @@ async function startPeerWebRtc(rt, msg) {
     if (session.standing === sigState) { dropStanding(session); return; }
     if (session.signal !== sigState) return;
     scheduleSessionReconnect(session, !hostRelay && !!session.requestId);
+  };
+
+  // Prioritize the last winning remote IP and defer unroutable link-local/APIPA
+  // remote host candidates so multi-NIC hosts (WSL/Hyper-V/VMware/fe80::) connect
+  // on the real LAN/STUN pair immediately instead of pacing through dead adapters.
+  sigState.flushRemoteCandidates = () => {
+    clearTimeout(sigState.remoteFlushTimer);
+    sigState.remoteFlushTimer = null;
+    sigState.preferredRemote = null;
+    if (pc.connectionState === 'connected' || ['failed', 'closed'].includes(pc.connectionState)) {
+      sigState.deferredRemote.length = 0;
+      return;
+    }
+    const batch = sigState.deferredRemote.splice(0);
+    // Feed routable candidates before link-local/APIPA fallbacks.
+    batch.sort((a, b) => Number(a.unroutable) - Number(b.unroutable));
+    for (const item of batch) {
+      if (pc.remoteDescription) pc.addIceCandidate(item.cand).catch(() => {});
+      else if (sigState.remoteCandidates.length < 128) sigState.remoteCandidates.push(item.cand);
+    }
+  };
+  sigState.addRemoteCandidate = cand => {
+    const info = parseIceCandidateInfo(cand.candidate);
+    const isHost = info?.type === 'host';
+    const unroutable = isHost && isUnroutableHostIp(info?.ip);
+    const preferredRemote = sigState.preferredRemote;
+    if (preferredRemote && isHost) {
+      if (info?.ip === preferredRemote) {
+        sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 220);
+      } else if (sigState.deferredRemote.length < 128) {
+        sigState.deferredRemote.push({ cand, unroutable });
+        sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 220);
+        return;
+      }
+    } else if (unroutable && sigState.deferredRemote.length < 128) {
+      sigState.deferredRemote.push({ cand, unroutable: true });
+      sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 300);
+      return;
+    }
+    if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
+    else if (sigState.remoteCandidates.length < 128) sigState.remoteCandidates.push(cand);
   };
 
   // The host can check many adapter pairs. Give the last successful local
@@ -2162,6 +2266,14 @@ async function startPeerWebRtc(rt, msg) {
       type: 'candidate', connectionId: msg.connectionId,
       candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex,
     };
+    const info = parseIceCandidateInfo(candidate.candidate);
+    if (candidate.type === 'host' && isUnroutableHostIp(info?.ip)) {
+      if (deferred.length < 128) {
+        deferred.push(payload);
+        sigState.candidateTimer ??= setTimeout(sigState.flushCandidates, 250);
+      }
+      return;
+    }
     if (Number.isInteger(preferred) && candidate.type === 'host') {
       if (candidate.protocol === 'udp' && candidate.priority === preferred) {
         clearTimeout(sigState.candidateTimer);
@@ -2180,6 +2292,8 @@ async function startPeerWebRtc(rt, msg) {
     if (session.signal !== sigState) return;
     if (pc.connectionState === 'connected') {
       connectionTiming('webrtc-connected');
+      clearTimeout(sigState.remoteFlushTimer);
+      sigState.deferredRemote.length = 0;
       if (session.directHint && session.requestId) armConnectWatchdog(session, rt, hostRelay);
       void pc.getStats().then(stats => {
         for (const transport of stats.values()) {
@@ -2193,10 +2307,14 @@ async function startPeerWebRtc(rt, msg) {
           sigState.hostPair = local?.protocol === 'udp' && remote?.protocol === 'udp'
             && local.candidateType !== 'relay' && remote.candidateType !== 'relay';
           if (sigState.hostPair && local.candidateType === 'host' && Number.isInteger(local.priority)) sigState.localPriority = local.priority;
+          if (sigState.hostPair && remote?.address) {
+            sigState.remoteAddress = normalizeIceAddress(remote.address);
+            sigState.remoteType = remote.candidateType;
+          }
           if (!session.needsReconnect) rememberPath(session);
-          console.info('[v3] selected ICE path:', peer.name, `${local?.candidateType}/${local?.protocol} <-> ${remote?.candidateType}/${remote?.protocol}`);
+          console.info('[v3] selected ICE path:', peer.name, `${local?.candidateType}/${local?.protocol} <-> ${remote?.candidateType}/${remote?.protocol} (${remote?.address || '?'})`);
           if (pair.currentRoundTripTime > 0) {
-            session.probeTimeout = Math.min(1800, Math.max(400, Math.ceil(pair.currentRoundTripTime * 5000)));
+            session.probeTimeout = Math.min(1800, Math.max(900, Math.ceil(pair.currentRoundTripTime * 5000)));
           }
         }
       }).catch(() => {});
@@ -2292,7 +2410,9 @@ async function handlePeerSignal(rt, msg) {
       }
     } else if (msg.type === 'candidate' && typeof msg.candidate === 'string') {
       const cand = { candidate: msg.candidate, sdpMid: msg.sdpMid ?? '0', sdpMLineIndex: msg.sdpMLineIndex ?? 0 };
-      if (entry.pc.remoteDescription) {
+      if (entry.addRemoteCandidate) {
+        entry.addRemoteCandidate(cand);
+      } else if (entry.pc.remoteDescription) {
         try { await entry.pc.addIceCandidate(cand); } catch {}
       } else if (entry.remoteCandidates.length < 128) {
         entry.remoteCandidates.push(cand);
@@ -2329,6 +2449,7 @@ window.addEventListener('pagehide', () => {
   }
 });
 window.addEventListener('online', () => handleForegroundResume('online'));
+window.addEventListener('tlbx-network-changed', () => handleForegroundResume('network'));
 let networkType = navigator.connection?.type;
 navigator.connection?.addEventListener('change', () => {
   // The event also reports mere bandwidth estimates. Only another carrier invalidates the path.
@@ -2470,41 +2591,61 @@ window.addEventListener('popstate', () => {
   } else {
     showOverview({ updateHistory: false });
   }
-  const scopes = await store.listScopes();
-  // Start signaling immediately without blocking on overview fingerprint hashing.
+  // Start premounting workspace and opening the signaling socket in parallel with IndexedDB
+  // whenever a cached deep-link hint is available.
   const dlHint = deepLinkTarget ? getDeepLinkHint(deepLinkTarget) : null;
+  let earlyConnectTemplate = null;
+  let speculativeWs = null;
+  if (dlHint && !activeSession) {
+    const requestId = crypto.randomUUID();
+    const hintPeer = { nodeId: dlHint.nodeId, name: dlHint.name || deepLinkTarget.raw || deepLinkTarget.boxSlug };
+    const directHint = recentDirectPath({ scopeId: dlHint.scopeId, peerNodeId: dlHint.nodeId });
+    deepLinkConnecting = true;
+    activeSession = {
+      scopeId: dlHint.scopeId,
+      peerNodeId: dlHint.nodeId,
+      bridge: null,
+      standing: null,
+      loaded: false,
+      needsReconnect: true,
+      retryAttempt: 0,
+      retryTimer: null,
+      connectWatchdog: null,
+      probeTimeout: 900,
+      startedAt: Date.now(),
+      requestId,
+      hostRelay: false,
+      directHint,
+    };
+    connectionTiming('selection');
+    setPageTitle(hintPeer.name);
+    const opening = activeSession;
+    opening.prepared = prepareWorkspace(opening, hintPeer)
+      .then(() => { if (activeSession === opening) opening.bridge?.premount(); })
+      .catch(() => failSession(opening, 'Could not open workspace. Please retry.'));
+    earlyConnectTemplate = { scopeId: dlHint.scopeId, targetNodeId: dlHint.nodeId, requestId, directOnly: Boolean(directHint) };
+    try {
+      speculativeWs = new WebSocket(origin.replace(/^http/, 'ws') + '/ws/v3/node');
+    } catch { speculativeWs = null; }
+  }
+  const scopes = await store.listScopes();
+  let consumedSpeculative = false;
   for (const entry of scopes) {
-    let earlyConnect = null;
-    if (dlHint && dlHint.scopeId === entry.scopeId && !activeSession) {
-      const requestId = crypto.randomUUID();
-      const hintPeer = { nodeId: dlHint.nodeId, name: dlHint.name || deepLinkTarget.raw || deepLinkTarget.boxSlug };
-      const directHint = recentDirectPath({ scopeId: entry.scopeId, peerNodeId: dlHint.nodeId });
-      deepLinkConnecting = true;
-      activeSession = {
-        scopeId: entry.scopeId,
-        peerNodeId: dlHint.nodeId,
-        bridge: null,
-        standing: null,
-        loaded: false,
-        needsReconnect: true,
-        retryAttempt: 0,
-        retryTimer: null,
-        connectWatchdog: null,
-        probeTimeout: 700,
-        startedAt: Date.now(),
-        requestId,
-        hostRelay: false,
-        directHint,
-      };
-      connectionTiming('selection');
-      setPageTitle(hintPeer.name);
-      const opening = activeSession;
-      opening.prepared = prepareWorkspace(opening, hintPeer)
-        .then(() => { if (activeSession === opening) opening.bridge?.premount(); })
-        .catch(() => failSession(opening, 'Could not open workspace. Please retry.'));
-      earlyConnect = { targetNodeId: dlHint.nodeId, requestId, directOnly: Boolean(directHint) };
-    }
-    connectScopeSocket(entry, 0, earlyConnect);
+    const matchesEarly = earlyConnectTemplate && earlyConnectTemplate.scopeId === entry.scopeId;
+    const earlyConnect = matchesEarly
+      ? { targetNodeId: earlyConnectTemplate.targetNodeId, requestId: earlyConnectTemplate.requestId, directOnly: earlyConnectTemplate.directOnly }
+      : null;
+    const wsToReuse = matchesEarly && !consumedSpeculative ? speculativeWs : null;
+    if (wsToReuse) consumedSpeculative = true;
+    connectScopeSocket(entry, 0, earlyConnect, wsToReuse);
+  }
+  if (speculativeWs && !consumedSpeculative) {
+    try { speculativeWs.close(); } catch {}
+  }
+  if (earlyConnectTemplate && !consumedSpeculative && activeSession?.scopeId === earlyConnectTemplate.scopeId) {
+    endSession(activeSession);
+    activeSession = null;
+    deepLinkConnecting = false;
   }
   void Promise.all(scopes.map(entry => ensureScopeFingerprint(entry))).then(() => renderOverview());
   idleController = securityV3.createIdleController({
