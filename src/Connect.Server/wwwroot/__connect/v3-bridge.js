@@ -197,8 +197,9 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
   const resetStream = (reason = 'Reconnecting…') => {
     clearTimeout(graceTimer);
     graceTimer = null;
+    const wasAnnounced = !!stream?.announced;
     stream = null;
-    if (!destroyed) post({ type: 'transport-closed', reason });
+    if (!destroyed && wasAnnounced) post({ type: 'transport-closed', reason });
   };
 
   const releaseActive = () => {

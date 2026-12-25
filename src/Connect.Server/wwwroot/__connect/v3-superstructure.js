@@ -1915,7 +1915,7 @@ function armConnectWatchdog(session, rt, hostRelay) {
     // The signaling ping and tunnel probe started together. Count that time
     // once if both paths stayed silent, keeping a window for the fresh reply.
     if (rt.pendingPing) budget = Math.max(150, budget - Math.max(0, Date.now() - rt.pendingPing));
-  } else if (session.directHint && session.signal.pc.connectionState !== 'connected') budget = 700;
+  } else if (session.directHint && session.signal.pc.connectionState !== 'connected') budget = 1800;
   session.deadline = Date.now() + budget;
   session.connectWatchdog = setTimeout(() => {
     if (activeSession !== session || requestId !== session.requestId) return;
