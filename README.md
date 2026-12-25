@@ -4,14 +4,14 @@ Zero-knowledge control plane, signaling broker and installable browser PWA for `
 
 ## How it works
 
-The browser opens your real `tlbx` workspace through an end-to-end encrypted, post-quantum hardened WebRTC DataChannel. ICE prefers a direct peer-to-peer path through NAT; authenticated `coturn` relays encrypted packets only when networks prevent direct connectivity. The Link server handles rendezvous, presence, revocation broadcast and TURN credentials — it never receives private keys, never sees computer names and never terminates the encrypted tunnel.
+The browser opens your real `tlbx` workspace through an end-to-end encrypted WebRTC DataChannel. ICE prefers a direct peer-to-peer path through NAT; authenticated `coturn` relays encrypted packets only when networks prevent direct connectivity. The Link server handles rendezvous, presence, revocation broadcast and TURN credentials — it never receives private keys, never sees computer names and never terminates the encrypted tunnel.
 
 Access pages use the public origin (e.g. `lnk.tlbx.ai`), the trusted tlbx UI uses the workspace origin (`workspace.lnk.tlbx.ai`), and application previews use the preview origin (`preview.lnk.tlbx.ai`). Preview requests retain route-scoped credentials and never receive a full tlbx session cookie.
 
 ## Link v3 Security & UX
 
 - **Local key ownership:** Scope admin and device `P-256` keys are generated locally in the browser or host (`non-extractable` WebCrypto / OS secret storage). Zero private keys are ever sent to the server.
-- **Post-quantum hardened tunnel:** `P-256 ECDH ‖ 256-bit PQ-PSK` → `HKDF-SHA-256` → `AES-256-GCM`, authenticated with dual `ECDSA + HMAC-SHA-256` peer proofs.
+- **End-to-end encrypted tunnel:** `P-256 ECDH ‖ 256-bit scope PSK` → `HKDF-SHA-256` → `AES-256-GCM`, authenticated with dual `ECDSA + HMAC-SHA-256` peer proofs.
 - **Zero-knowledge QR & 8-character pairing (`/api/v3/pairing`):** Ephemeral `P-256 ECDH` rendezvous (3-minute TTL, single-use) with compact QR codes (`https://lnk.tlbx.ai/p/XXXX-XXXX#<pubHash>`), cryptographic QR binding or 6-digit SAS verification, and **Key Courier** (`/c/XXXX-XXXX#<secret>`) for phone handoff without placing an Admin key on the phone.
 - **Temporary / Incognito sessions:** RAM-only browser sessions with server-enforced TTL and automatic `self-revoke` on tab close, plus instant remote termination from Trusted Devices & Sessions.
 - **Passkey Vault (WebAuthn PRF) & Idle Lock:** Optional client-side encrypted vault sync for 1-tap Incognito sign-in, tiered workspace inactivity lock, and browser session visibility (User-Agent summary, last seen time, IP and cached GeoIP location).

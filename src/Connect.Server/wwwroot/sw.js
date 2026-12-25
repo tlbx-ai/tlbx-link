@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v80';
+const CACHE = 'tlbx-connect-shell-v81';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -25,7 +25,7 @@ const SHELL = [
   '/__connect/v3-security.js?v=47',
   '/__connect/qr.js?v=1',
   '/__connect/v3-bridge.js?v=50',
-  '/__connect/v3-superstructure.js?v=56',
+  '/__connect/v3-superstructure.js?v=57',
   '/__connect/timings.js?v=1',
   '/__connect/app.css',
   '/__connect/icon.svg',

@@ -99,7 +99,7 @@ let idleController = null;
 const recentDirect = 'tlbx-link-v3:recent-direct';
 
 // Routing hints persisted in localStorage. Never used to skip peer cert,
-// revocation, or PQ-E2EE verification; only to avoid cold TURN allocations
+// revocation, or E2EE verification; only to avoid cold TURN allocations
 // and 1 extra signaling RTT on repeat connects.
 function safeLocalStorage() {
   try { return globalThis.localStorage; } catch { return null; }
@@ -421,8 +421,8 @@ async function runKeyCeremony(title, steps, work, { fingerprintHint = null } = {
      </div>
      <div id="m-ceremony-artifact" class="ceremony-card hidden"></div>
      <details class="tech-details">
-       <summary>Inspect trust boundary &amp; PQ cryptography</summary>
-       <p style="margin:6px 0 0;line-height:1.45;">Private keys are created with non-extractable WebCrypto (<code>P-256</code>) plus <code>256-bit PQ-PSK</code> derivation. Only public key proofs and AES-256-GCM ciphertext cross the wire — <strong>0 bytes private key transmitted</strong>.</p>
+       <summary>Inspect trust boundary &amp; cryptography</summary>
+       <p style="margin:6px 0 0;line-height:1.45;">Private keys are created with non-extractable WebCrypto (<code>P-256</code>) plus a scope-local <code>256-bit PSK</code>. Only public key proofs and AES-256-GCM ciphertext cross the wire — <strong>0 bytes private key transmitted</strong>.</p>
      </details>`,
     `<span class="pill ok">0 bytes private key transmitted</span>`,
   );
@@ -458,7 +458,7 @@ function openCreateScopeModal() {
        <label for="m-scope-name">Scope name</label>
        <input id="m-scope-name" type="text" placeholder="e.g. Personal or Work" />
      </div>
-     <p class="hint">Your scope admin key and PQ secret are generated locally in this browser. Only the public fingerprint is registered on <code>${escapeHtml(hostLabel)}</code>.</p>`,
+     <p class="hint">Your scope admin key and shared scope secret are generated locally in this browser. Only the public fingerprint is registered on <code>${escapeHtml(hostLabel)}</code>.</p>`,
     `<button id="m-cancel" class="secondary" type="button">Cancel</button>
      <button id="m-submit" class="primary" type="button">Create Scope</button>`,
   );
@@ -474,7 +474,7 @@ function openCreateScopeModal() {
       const created = await runKeyCeremony(
         `Forging local keys for "${name}"`,
         [
-          'Generating P-256 identity & 256-bit PQ key material locally in this browser…',
+          'Generating P-256 identity & 256-bit scope key material locally in this browser…',
           'Signing scope proof & computing local fingerprint…',
           `Registering public key fingerprint only on ${hostLabel}…`,
         ],
@@ -1081,8 +1081,8 @@ function openSecuritySettingsModal() {
          : 'Disabled until a Passkey is set up above. Without a Passkey or biometrics, tlbx Link never locks automatically.'}</p>
      </div>
      <details class="tech-details">
-       <summary>Post-Quantum &amp; Zero-Knowledge Architecture</summary>
-       <p style="margin:6px 0 0;line-height:1.45;">Tunnels combine <code>P-256 ECDH</code> with a scope-local <code>256-bit PQ-PSK</code> through <code>HKDF-SHA-256</code> into <code>AES-256-GCM</code>. Passkey vaults are encrypted client-side with WebAuthn PRF output before leaving the browser.</p>
+       <summary>End-to-End Encryption &amp; Zero-Knowledge Architecture</summary>
+       <p style="margin:6px 0 0;line-height:1.45;">Tunnels combine <code>P-256 ECDH</code> with a scope-local <code>256-bit PSK</code> through <code>HKDF-SHA-256</code> into <code>AES-256-GCM</code>. Passkey vaults are encrypted client-side with WebAuthn PRF output before leaving the browser.</p>
      </details>`,
     `<button id="m-close-sec" class="primary" type="button">Done</button>`,
   );
@@ -1850,7 +1850,7 @@ function renderOverview() {
   }).join('');
 }
 
-// --- Direct 1-Hop E2EE PQ-Hardened WebRTC -> Full-Viewport tlbx Workspace ---
+// --- Direct 1-Hop E2EE WebRTC -> Full-Viewport tlbx Workspace ---
 function tryResolveDeepLink() {
   if (!deepLinkTarget || deepLinkConnecting) return;
   if (scopeRuntimes.size === 0) {

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>tlbx Link</title>
-  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=56" />
+  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=57" />
   <link rel="modulepreload" href="/__connect/v3-crypto.js?v=1" />
   <link rel="modulepreload" href="/__connect/v3-store.js?v=1" />
   <link rel="modulepreload" href="/__connect/v3-security.js?v=47" />
@@ -146,13 +146,13 @@
         <button id="btn-new-scope" class="icon-btn" type="button">+ New Scope</button>
         <button id="btn-join-scope-open" class="icon-btn" type="button">Restore</button>
         <button id="btn-security-settings" class="icon-btn" type="button">Security</button>
-        <button id="btn-sec-info" class="sec-btn" type="button">E2EE · PQ-Hardened ⓘ</button>
+        <button id="btn-sec-info" class="sec-btn" type="button">End-to-End Encrypted ⓘ</button>
       </div>
       <div id="sec-popover" class="sec-popover hidden">
         <h3>Link v3 Cryptography &amp; Trust Boundary</h3>
         <ul>
           <li><strong>Local key ownership:</strong> Scope admin and device P-256 keys are forged in your browser (<code>non-extractable</code> WebCrypto). Zero private keys leave this device.</li>
-          <li><strong>Post-quantum hardened tunnel:</strong> <code>P-256 ECDH ‖ 256-bit PQ-PSK</code> → <code>HKDF-SHA-256</code> → <code>AES-256-GCM</code> with dual <code>ECDSA + HMAC-SHA-256</code> peer proofs.</li>
+          <li><strong>End-to-end encrypted tunnel:</strong> <code>P-256 ECDH</code> combined with a scope-local <code>256-bit PSK</code> via <code>HKDF-SHA-256</code> → <code>AES-256-GCM</code>, authenticated with dual <code>ECDSA + HMAC-SHA-256</code> peer proofs.</li>
           <li><strong>Zero-knowledge relay:</strong> <code id="sec-origin-host">this Link server</code> observes only public keys, signed revocation epochs, ephemeral pairing public keys, and opaque ciphertext.</li>
           <li><strong>Temporary sessions:</strong> Guest/Incognito sessions keep keys strictly in RAM and self-revoke on close or TTL expiry.</li>
         </ul>
@@ -198,6 +198,6 @@
     </div>
   </div>
 
-  <script type="module" src="/__connect/v3-superstructure.js?v=56"></script>
+  <script type="module" src="/__connect/v3-superstructure.js?v=57"></script>
 </body>
 </html>

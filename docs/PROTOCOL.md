@@ -89,9 +89,9 @@ All requests use HTTPS. JSON field names are camelCase.
     - `{ type: "offer"|"answer"|"candidate"|"state"|"close"|"error", connectionId, ... }`.
   - Signaling and tunnels have separate lifetimes. A lost or replaced signaling socket, a server restart and the 12-hour route expiry send no `close`. A `close` only follows an explicit end by a peer, or the removal or revocation of a node, also when that node's signaling was lost before.
 
-## Peer Handshake & Post-Quantum Hybrid Key Agreement
+## Peer Handshake & Hybrid Key Agreement
 
-Every member of a scope derives a 256-bit symmetric post-quantum pre-shared key locally from `M_key` (never sent to the Link server):
+Every member of a scope derives a 256-bit symmetric pre-shared key locally from `M_key` (never sent to the Link server; the wire label `pq-psk` is retained for protocol compatibility):
 ```
 scopePqPsk = HKDF-SHA-256(M_key, ∅, "tlbx-link/v3/pq-psk|" ‖ O ‖ "|" ‖ scopeId)
 ```
@@ -131,7 +131,7 @@ Both sides compute `sharedSecret = ECDH(E_priv, E_peer_pub)` (32 bytes), `ikm = 
 - `K_h2c = HKDF(ikm, salt, "tlbx-link/v3/channel|h2c")`
 - `K_bulk = HKDF(ikm, salt, "tlbx-link/v3/channel|h2c-bulk")`
 
-Confidentiality against recorded traffic (Harvest Now, Decrypt Later) rests on the 256-bit symmetric `scopePqPsk` + `AES-256-GCM` (post-quantum resistant), while ephemeral P-256 ECDH + WebRTC DTLS provide per-session forward secrecy. Every DataChannel message after `authProof` is `AES-256-GCM(K, iv, frame)` with ciphertext and 16-byte tag concatenated, no AAD, and `iv = 0x00000000 ‖ uint64-big-endian(counter)`. Plaintext frames use the existing 13-byte-header `ConnectFrames` transport framing (max 65,536 bytes ciphertext).
+Confidentiality combines ephemeral P-256 ECDH + WebRTC DTLS (for per-session forward secrecy) with the 256-bit symmetric scope PSK (`scopePqPsk`) and `AES-256-GCM`. Post-quantum key encapsulation (ML-KEM-768/1024) is deferred until native WebCrypto browser support is available. Every DataChannel message after `authProof` is `AES-256-GCM(K, iv, frame)` with ciphertext and 16-byte tag concatenated, no AAD, and `iv = 0x00000000 ‖ uint64-big-endian(counter)`. Plaintext frames use the existing 13-byte-header `ConnectFrames` transport framing (max 65,536 bytes ciphertext).
 
 ## Session Resumption
 
