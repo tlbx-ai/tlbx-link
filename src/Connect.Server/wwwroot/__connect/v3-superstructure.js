@@ -163,6 +163,39 @@ function isUnroutableHostIp(ip) {
   return /^fe[89ab][0-9a-f]:/i.test(ip) || /^169\.254\./.test(ip) || /^127\./.test(ip) || ip === '::1';
 }
 
+function splitSdpCandidates(sdp) {
+  if (typeof sdp !== 'string' || !sdp.includes('a=candidate:')) {
+    return { sdp, candidates: [] };
+  }
+  const kept = [];
+  const candidates = [];
+  let currentMid = '0';
+  let mLineIndex = -1;
+  for (const rawLine of sdp.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('m=')) {
+      mLineIndex++;
+      currentMid = String(mLineIndex);
+      kept.push(line);
+    } else if (line.startsWith('a=mid:')) {
+      currentMid = line.slice(6).trim();
+      kept.push(line);
+    } else if (line.startsWith('a=candidate:')) {
+      candidates.push({
+        candidate: line.slice(2),
+        sdpMid: currentMid,
+        sdpMLineIndex: Math.max(0, mLineIndex),
+      });
+    } else if (line === 'a=end-of-candidates') {
+      // Omit so prioritized/deferred candidates can be trickled cleanly.
+    } else {
+      kept.push(line);
+    }
+  }
+  return { sdp: kept.join('\r\n') + '\r\n', candidates };
+}
+
 function deepLinkCacheKey(target) {
   if (!target) return null;
   return target.scopeSlug ? `${target.scopeSlug}/${target.boxSlug}` : target.boxSlug;
@@ -2064,7 +2097,6 @@ async function prepareWorkspace(session, peer) {
     onTunnelReady: () => {
       if (activeSession !== session || !session.signal) return;
       connectionTiming('authenticated');
-      rememberPath(session);
       const rt = scopeRuntimes.get(session.scopeId);
       const livePeer = rt?.peers.get(session.peerNodeId);
       if (rt && livePeer) rememberDeepLinkHint(rt, livePeer);
@@ -2072,6 +2104,8 @@ async function prepareWorkspace(session, peer) {
       session.requestId = null;
       session.needsReconnect = false;
       session.retryAttempt = 0;
+      if (session.signal.statsResolved) rememberPath(session);
+      else session.signal.captureStats?.();
       if (!session.loaded) {
         session.loadTimer = setTimeout(() => failSession(session, 'Workspace did not respond. Please retry.'), 30000);
       }
@@ -2287,6 +2321,37 @@ async function startPeerWebRtc(rt, msg) {
     signalCandidate(payload);
   };
 
+  sigState.captureStats = () => {
+    if (sigState.statsRequested || typeof pc.getStats !== 'function') return;
+    sigState.statsRequested = true;
+    void pc.getStats().then(stats => {
+      for (const transport of stats.values()) {
+        if (transport.type !== 'transport' || !transport.selectedCandidatePairId) continue;
+        const pair = stats.get(transport.selectedCandidatePairId);
+        if (!pair || session.signal !== sigState) return;
+        const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+        if (local && remote) {
+          sigState.path = local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
+        }
+        sigState.hostPair = local?.protocol === 'udp' && remote?.protocol === 'udp'
+          && local.candidateType !== 'relay' && remote.candidateType !== 'relay';
+        if (sigState.hostPair && local.candidateType === 'host' && Number.isInteger(local.priority)) sigState.localPriority = local.priority;
+        if (sigState.hostPair && remote?.address) {
+          sigState.remoteAddress = normalizeIceAddress(remote.address);
+          sigState.remoteType = remote.candidateType;
+        }
+        sigState.statsResolved = true;
+        if (!session.needsReconnect) rememberPath(session);
+        console.info('[v3] selected ICE path:', peer.name, `${local?.candidateType}/${local?.protocol} <-> ${remote?.candidateType}/${remote?.protocol} (${remote?.address || '?'})`);
+        if (pair.currentRoundTripTime > 0) {
+          session.probeTimeout = Math.min(1800, Math.max(900, Math.ceil(pair.currentRoundTripTime * 5000)));
+        }
+        return;
+      }
+      sigState.statsRequested = false;
+    }).catch(() => { sigState.statsRequested = false; });
+  };
+
   pc.onconnectionstatechange = () => {
     if (session.standing === sigState && ['failed', 'closed'].includes(pc.connectionState)) handleDisconnect();
     if (session.signal !== sigState) return;
@@ -2295,29 +2360,7 @@ async function startPeerWebRtc(rt, msg) {
       clearTimeout(sigState.remoteFlushTimer);
       sigState.deferredRemote.length = 0;
       if (session.directHint && session.requestId) armConnectWatchdog(session, rt, hostRelay);
-      void pc.getStats().then(stats => {
-        for (const transport of stats.values()) {
-          if (transport.type !== 'transport' || !transport.selectedCandidatePairId) continue;
-          const pair = stats.get(transport.selectedCandidatePairId);
-          if (!pair || session.signal !== sigState) return;
-          const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
-          if (local && remote) {
-            sigState.path = local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
-          }
-          sigState.hostPair = local?.protocol === 'udp' && remote?.protocol === 'udp'
-            && local.candidateType !== 'relay' && remote.candidateType !== 'relay';
-          if (sigState.hostPair && local.candidateType === 'host' && Number.isInteger(local.priority)) sigState.localPriority = local.priority;
-          if (sigState.hostPair && remote?.address) {
-            sigState.remoteAddress = normalizeIceAddress(remote.address);
-            sigState.remoteType = remote.candidateType;
-          }
-          if (!session.needsReconnect) rememberPath(session);
-          console.info('[v3] selected ICE path:', peer.name, `${local?.candidateType}/${local?.protocol} <-> ${remote?.candidateType}/${remote?.protocol} (${remote?.address || '?'})`);
-          if (pair.currentRoundTripTime > 0) {
-            session.probeTimeout = Math.min(1800, Math.max(900, Math.ceil(pair.currentRoundTripTime * 5000)));
-          }
-        }
-      }).catch(() => {});
+      sigState.captureStats();
     } else if (pc.connectionState === 'disconnected' && !session.needsReconnect) {
       session.bridge.probeHealth(session.probeTimeout);
     } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
@@ -2404,9 +2447,14 @@ async function handlePeerSignal(rt, msg) {
   try {
     if (msg.type === 'answer') {
       connectionTiming('answer');
-      await entry.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      const { sdp: cleanSdp, candidates: inlineCandidates } = splitSdpCandidates(msg.sdp);
+      await entry.pc.setRemoteDescription({ type: 'answer', sdp: cleanSdp });
       for (const cand of entry.remoteCandidates.splice(0)) {
         try { await entry.pc.addIceCandidate(cand); } catch {}
+      }
+      for (const cand of inlineCandidates) {
+        if (entry.addRemoteCandidate) entry.addRemoteCandidate(cand);
+        else { try { await entry.pc.addIceCandidate(cand); } catch {} }
       }
     } else if (msg.type === 'candidate' && typeof msg.candidate === 'string') {
       const cand = { candidate: msg.candidate, sdpMid: msg.sdpMid ?? '0', sdpMLineIndex: msg.sdpMLineIndex ?? 0 };

@@ -683,11 +683,21 @@ test('Remote ICE winner is applied first and unroutable link-local/virtual host 
     const added = [];
     box.pc.setRemoteDescription = async desc => { box.pc.remoteDescription = desc; };
     box.pc.addIceCandidate = async cand => { added.push(cand.candidate); };
-    socket.receive({ type: 'answer', connectionId: 'ice-prio', sdp: 'v=0' });
+    socket.receive({
+      type: 'answer',
+      connectionId: 'ice-prio',
+      sdp: [
+        'v=0',
+        'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+        'a=mid:0',
+        'a=candidate:1 1 udp 2122260223 172.30.208.1 50001 typ host',
+        'a=candidate:2 1 udp 2122260222 fe80::1 50002 typ host',
+        'a=candidate:3 1 udp 2122260221 192.168.178.105 50003 typ host',
+        'a=end-of-candidates',
+      ].join('\r\n') + '\r\n',
+    });
     await t.waitFor(() => assert.ok(box.pc.remoteDescription));
-    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:1 1 udp 2122260223 172.30.208.1 50001 typ host' });
-    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:2 1 udp 2122260222 fe80::1 50002 typ host' });
-    socket.receive({ type: 'candidate', connectionId: 'ice-prio', candidate: 'candidate:3 1 udp 2122260221 192.168.178.105 50003 typ host' });
+    assert.equal(box.pc.remoteDescription.sdp.includes('a=candidate:'), false);
     await t.waitFor(() => assert.equal(added.length, 1));
     assert.match(added[0], /192\.168\.178\.105/);
     // Flushing releases routable adapters before link-local fallbacks.
