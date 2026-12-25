@@ -2,7 +2,7 @@
 // Overview handles scope provisioning, QR/code pairing, device visibility, and picking a computer.
 // Clicking an online computer transitions immediately to full-viewport tlbx workspace.html.
 import { connectionTiming } from './timings.js?v=1';
-import * as cryptoV3 from './v3-crypto.js?v=1';
+import * as cryptoV3 from './v3-crypto.js?v=2';
 import * as store from './v3-store.js?v=1';
 import { renderQrSvg } from './qr.js?v=1';
 import * as securityV3 from './v3-security.js?v=47';
@@ -10,13 +10,49 @@ import {
   createWorkspaceSession,
   ConnectFrameReassembler,
   encodeConnectFrames,
-} from './v3-bridge.js?v=50';
+} from './v3-bridge.js?v=51';
 
 const origin = window.location.origin;
 const hostLabel = window.location.host || 'this Link server';
 const defaultPageTitle = 'tlbx Link';
 const secOriginHostEl = document.getElementById('sec-origin-host');
 if (secOriginHostEl) secOriginHostEl.textContent = hostLabel;
+let browserSupportsMlKem1024 = null;
+function updateSecurityBadge() {
+  if (typeof globalThis.document === 'undefined') return;
+  const btn = globalThis.document.getElementById?.('btn-sec-info');
+  const label = globalThis.document.getElementById?.('sec-btn-label');
+  const statusEl = globalThis.document.getElementById?.('sec-popover-status');
+  if (!btn || !label) return;
+  btn.classList?.remove?.('pq', 'classic');
+  statusEl?.classList?.remove?.('pq', 'classic');
+  if (browserSupportsMlKem1024 === true) {
+    btn.classList?.add?.('pq');
+    label.textContent = 'PQ · ML-KEM-1024 ⓘ';
+    btn.title = 'This browser supports native WebCrypto ML-KEM-1024 hybrid key agreement.';
+    if (statusEl) {
+      statusEl.classList?.add?.('pq');
+      statusEl.innerHTML = '<strong>Hybrid PQ ready (green):</strong> This browser natively supports WebCrypto <code>ML-KEM-1024</code>. Hosts with OS-native <code>ML-KEM-1024</code> negotiate hybrid <code>ML-KEM-1024 + P-256</code> automatically; older hosts fall back to classic <code>P-256</code> (yellow).';
+    }
+  } else if (browserSupportsMlKem1024 === false) {
+    btn.classList?.add?.('classic');
+    label.textContent = 'Classic · P-256 ⓘ';
+    btn.title = 'This browser does not yet support WebCrypto ML-KEM-1024 (use Chrome/Edge 155+ for hybrid PQ).';
+    if (statusEl) {
+      statusEl.classList?.add?.('classic');
+      statusEl.innerHTML = '<strong>Classic fallback (yellow):</strong> This browser does not yet expose WebCrypto <code>ML-KEM-1024</code> (e.g. Safari/Firefox). Tunnels use <code>P-256 ECDH + 256-bit PSK</code> and upgrade automatically once your browser adds ML-KEM-1024.';
+    }
+  }
+}
+void cryptoV3.detectMlKem1024Support().then(supported => {
+  browserSupportsMlKem1024 = supported;
+  if (typeof globalThis.document === 'undefined') return;
+  updateSecurityBadge();
+  const overview = globalThis.document.getElementById?.('overview-view');
+  if (overview && typeof overview.classList?.contains === 'function' && !overview.classList.contains('hidden')) {
+    renderOverview();
+  }
+});
 function setPageTitle(label) {
   const clean = String(label ?? '').trim();
   document.title = clean || defaultPageTitle;
@@ -1457,6 +1493,7 @@ async function handleScopeMessage(rt, msg) {
       if (msg.lastIp) peer.lastIp = msg.lastIp;
       if (msg.lastLocation) peer.lastLocation = msg.lastLocation;
       if (msg.record) await decryptPeerRecord(rt, peer, msg.record);
+      if (msg.payload) await decryptPeerPresence(rt, peer, msg.payload);
       renderOverview();
       tryResolveDeepLink();
       if (peer.online) maybeWakeActiveSession(rt.entry.scopeId, peer.nodeId);
@@ -1530,6 +1567,7 @@ async function upsertPeer(rt, scopePubBytes, raw) {
   const peer = {
     nodeId: raw.nodeId, kind: raw.kind, nodePub: raw.nodePub,
     online: !!raw.online, name: raw.nodeId.slice(0, 8), os: null,
+    pqKem: null, negotiatedKem: null,
     createdAt: raw.createdAt || null,
     expiresAt: raw.expiresAt || null, temporary: Boolean(raw.expiresAt),
     lastSeenAt: raw.lastSeenAt || null,
@@ -1540,9 +1578,19 @@ async function upsertPeer(rt, scopePubBytes, raw) {
   const [verified] = await Promise.all([
     cryptoV3.verifyPeerCertChain(origin, rt.entry.scopeId, scopePubBytes, raw),
     raw.record && decryptPeerRecord(rt, peer, raw.record),
+    raw.presence && decryptPeerPresence(rt, peer, raw.presence),
   ]);
   peer.certVerified = verified;
   rt.peers.set(peer.nodeId, peer);
+}
+
+async function decryptPeerPresence(rt, peer, payloadB64) {
+  try {
+    const summary = await cryptoV3.decryptOpaque(rt.entry.metaKey, `tlbx-link/v3/presence|${origin}|${rt.entry.scopeId}|${peer.nodeId}`, payloadB64);
+    if (summary?.os && !peer.os) peer.os = summary.os;
+    if (typeof summary?.pqKem === 'string' && summary.pqKem) peer.pqKem = summary.pqKem;
+    else if (summary && 'pqKem' in summary && !summary.pqKem) peer.pqKem = null;
+  } catch {}
 }
 
 async function decryptPeerRecord(rt, peer, recordB64) {
@@ -1779,12 +1827,24 @@ function renderOverview() {
           if (box.os) subParts.push(box.os);
           if (linkPath) subParts.push(linkPath);
           const dupWarn = isDup ? ' · Duplicate name' : '';
+          let cryptoPill = '';
+          if (box.online && browserSupportsMlKem1024 !== null) {
+            const hostSupportsPq = box.pqKem === cryptoV3.ML_KEM_1024_ALG || box.negotiatedKem === 'ML-KEM-1024+P-256';
+            if (browserSupportsMlKem1024 && hostSupportsPq) {
+              cryptoPill = '<span class="pill ok" title="Hybrid PQ: ML-KEM-1024 + P-256 ECDH">PQ · ML-KEM-1024</span>';
+            } else {
+              const reason = !browserSupportsMlKem1024
+                ? 'Browser lacks WebCrypto ML-KEM-1024 — using classic P-256 ECDH + PSK'
+                : 'Host OS or tlbx version lacks native ML-KEM-1024 — using classic P-256 ECDH + PSK';
+              cryptoPill = `<span class="pill temp" title="${escapeHtml(reason)}">P-256</span>`;
+            }
+          }
           return `
           <div class="box-card ${box.online ? '' : 'offline'}" data-action="${box.online ? 'connect-box' : ''}" data-scope="${rt.entry.scopeId}" data-node="${box.nodeId}">
             <div class="box-info">
               <span class="dot ${box.online ? 'online' : ''}"></span>
               <div>
-                <div class="box-name">${escapeHtml(box.name)}</div>
+                <div class="box-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>${escapeHtml(box.name)}</span>${cryptoPill}</div>
                 <div class="box-sub">${escapeHtml(subParts.join(' · '))}${dupWarn ? `<span style="color:#f59e0b">${dupWarn}</span>` : ''}</div>
               </div>
             </div>
@@ -2396,7 +2456,7 @@ async function startPeerWebRtc(rt, msg) {
       if (session.signal !== sigState || sigState.verifying) return;
       sigState.verifying = true;
 
-      const tbBytes = cryptoV3.fromB64u(env.data, 8192);
+      const tbBytes = cryptoV3.fromB64u(env.data, 16384);
       const sig = cryptoV3.fromB64u(env.signature, 128);
       const peerPubBytes = cryptoV3.fromB64u(peer.nodePub, 128);
       const pre = await preCrypto;
@@ -2420,22 +2480,44 @@ async function startPeerWebRtc(rt, msg) {
       }
       const ecdh = pre?.ecdh || await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
       const ecdhPubRaw = pre?.ecdhPubRaw || new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
-      const taBytes = cryptoV3.utf8(JSON.stringify({
+      let mlKemShared = null;
+      let negotiatedKem = 'P-256';
+      const taObj = {
         initiatorEcdhPub: cryptoV3.b64u(ecdhPubRaw),
         nonce: cryptoV3.b64u(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-      }));
+      };
+      if (tb.responderMlKemAlg === cryptoV3.ML_KEM_1024_ALG && typeof tb.responderMlKemPub === 'string') {
+        peer.pqKem = cryptoV3.ML_KEM_1024_ALG;
+        if (await cryptoV3.detectMlKem1024Support()) {
+          const peerKemPub = cryptoV3.fromB64u(tb.responderMlKemPub, 4096);
+          const kem = await cryptoV3.encapsulateMlKem1024(peerKemPub);
+          taObj.mlKemAlg = cryptoV3.ML_KEM_1024_ALG;
+          taObj.mlKemCiphertext = cryptoV3.b64u(kem.ciphertext);
+          mlKemShared = kem.sharedKey;
+          negotiatedKem = 'ML-KEM-1024+P-256';
+        }
+      }
+      peer.negotiatedKem = negotiatedKem;
+      const taBytes = cryptoV3.utf8(JSON.stringify(taObj));
       const combined = cryptoV3.concat(tbBytes, taBytes);
-      const [proofSig, proofMac, ciphers] = await Promise.all([
-        cryptoV3.signDomain(rt.entry.nodePriv, 'tlbx-link/v3/initiator|', combined),
-        cryptoV3.signPqMac(scopePqPsk, 'tlbx-link/v3/pq-initiator|', combined),
-        cryptoV3.deriveV3ChannelCiphers(ecdh.privateKey, cryptoV3.fromB64u(tb.responderEcdhPub, 128), scopePqPsk, tbBytes, taBytes),
-      ]);
-      scopePqPsk.fill(0);
-      scopePqPsk = null;
+      let proofSig;
+      let proofMac;
+      let ciphers;
+      try {
+        [proofSig, proofMac, ciphers] = await Promise.all([
+          cryptoV3.signDomain(rt.entry.nodePriv, 'tlbx-link/v3/initiator|', combined),
+          cryptoV3.signPqMac(scopePqPsk, 'tlbx-link/v3/pq-initiator|', combined),
+          cryptoV3.deriveV3ChannelCiphers(ecdh.privateKey, cryptoV3.fromB64u(tb.responderEcdhPub, 128), scopePqPsk, tbBytes, taBytes, mlKemShared),
+        ]);
+      } finally {
+        mlKemShared?.fill(0);
+        scopePqPsk.fill(0);
+        scopePqPsk = null;
+      }
 
       await session.prepared;
       if (session.signal !== sigState || !session.bridge) return;
-      const tunnel = { dc, bulk, ciphers, path: sigState.path ?? 'unknown', probeTimeout: session.probeTimeout };
+      const tunnel = { dc, bulk, ciphers, path: sigState.path ?? 'unknown', kem: negotiatedKem, probeTimeout: session.probeTimeout };
       session.bridge.attachTunnel(tunnel);
 
       const proofPayload = cryptoV3.utf8(JSON.stringify({

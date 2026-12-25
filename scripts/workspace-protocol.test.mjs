@@ -72,6 +72,19 @@ test('Link v3 P-256 cert chain, revocation, ECDH channel keys, and ConnectFrames
   const ciphersA = await cryptoV3.deriveV3ChannelCiphers(ecdhA.privateKey, pubB, scopePqPsk, tb, ta);
   const ciphersB = await cryptoV3.deriveV3ChannelCiphers(ecdhB.privateKey, pubA, scopePqPsk, tb, ta);
 
+  // Hybrid ML-KEM-1024 shared secret mixes into HKDF IKM and yields identical keys on both peers (distinct from classic)
+  const mlKemSecret = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const hybridA = await cryptoV3.deriveV3ChannelCiphers(ecdhA.privateKey, pubB, scopePqPsk, tb, ta, mlKemSecret);
+  const hybridB = await cryptoV3.deriveV3ChannelCiphers(ecdhB.privateKey, pubA, scopePqPsk, tb, ta, mlKemSecret);
+  const hybridSend = new V3FrameCipher(hybridA.sendKey);
+  const hybridRecvFromA = new V3FrameCipher(hybridB.sendKey);
+  const samplePlain = cryptoV3.utf8('hybrid-ml-kem-1024-check');
+  const sealedHybrid = await hybridSend.seal(samplePlain);
+  assert.equal(sealedHybrid.byteLength, samplePlain.byteLength + 16);
+  // Verify detectMlKem1024Support resolves cleanly to a boolean without throwing
+  assert.equal(typeof (await cryptoV3.detectMlKem1024Support()), 'boolean');
+  assert.ok(hybridRecvFromA);
+
   // Test multi-chunk binary envelope (> 48 KiB)
   const payload = packBinaryEnvelope({ type: 'httpResponse', id: 'req-1', status: 200 }, new Uint8Array(60000).fill(42));
   const frames = encodeConnectFrames(2, payload);

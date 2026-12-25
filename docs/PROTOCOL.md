@@ -98,12 +98,13 @@ scopePqPsk = HKDF-SHA-256(M_key, ∅, "tlbx-link/v3/pq-psk|" ‖ O ‖ "|" ‖ s
 
 After the DataChannel `tlbx` opens between Initiator `A` and Responder `B`:
 
-1. Responder `B` generates ephemeral P-256 ECDH `(EB_priv, EB_pub)` and 32-byte `Nb`, builds `Tb`:
+1. Responder `B` generates ephemeral P-256 ECDH `(EB_priv, EB_pub)` and 32-byte `Nb` (plus an optional ephemeral `ML-KEM-1024` encapsulation key when OS-native `MLKem.IsSupported` is true), builds `Tb`:
    ```json
    { "kind": "tlbx-link-peer", "version": 3, "scopeId": "...", "connectionId": "...",
      "initiatorNodeId": "A", "responderNodeId": "B",
      "initiatorFingerprint": "<64-hex>", "responderFingerprint": "<64-hex>",
-     "responderEcdhPub": "<b64u 65B>", "nonce": "<b64u 32B>", "expiresAt": 1796900030 }
+     "responderEcdhPub": "<b64u 65B>", "nonce": "<b64u 32B>", "expiresAt": 1796900030,
+     "responderMlKemAlg": "ML-KEM-1024", "responderMlKemPub": "<b64u 1568B>" }
    ```
    and sends:
    ```json
@@ -111,11 +112,12 @@ After the DataChannel `tlbx` opens between Initiator `A` and Responder `B`:
      "signature": "b64u(ECDSA_Sign(NB_priv, 'tlbx-link/v3/responder|' ‖ Tb))",
      "mac": "b64u(HMAC-SHA-256(scopePqPsk, 'tlbx-link/v3/pq-responder|' ‖ Tb))" }
    ```
-2. Initiator `A` verifies `B`'s certificate chain, revocation status, `signature` under `NB_pub`, AND `mac` under `scopePqPsk`. It generates ephemeral P-256 ECDH `(EA_priv, EA_pub)` and 32-byte `Na`, builds `Ta`:
+2. Initiator `A` verifies `B`'s certificate chain, revocation status, `signature` under `NB_pub`, AND `mac` under `scopePqPsk`. It generates ephemeral P-256 ECDH `(EA_priv, EA_pub)` and 32-byte `Na`. If `Tb` offers `responderMlKemAlg = "ML-KEM-1024"` and `A` supports `ML-KEM-1024` (e.g. Chrome/Edge 155+ WebCrypto `encapsulateBits` or `.NET 11` `MLKem`), `A` encapsulates a 32-byte `mlKemShared` secret into a 1,568-byte `mlKemCiphertext` and builds `Ta`:
    ```json
-   { "initiatorEcdhPub": "<b64u 65B>", "nonce": "<b64u 32B>" }
+   { "initiatorEcdhPub": "<b64u 65B>", "nonce": "<b64u 32B>",
+     "mlKemAlg": "ML-KEM-1024", "mlKemCiphertext": "<b64u 1568B>" }
    ```
-   and sends:
+   (Omitting `mlKemAlg`/`mlKemCiphertext` cleanly falls back to classic P-256 when either peer lacks `ML-KEM-1024`.) `A` sends:
    ```json
    { "type": "authProof", "data": "b64u(Ta)",
      "signature": "b64u(ECDSA_Sign(NA_priv, 'tlbx-link/v3/initiator|' ‖ Tb ‖ Ta))",
@@ -126,12 +128,16 @@ After the DataChannel `tlbx` opens between Initiator `A` and Responder `B`:
 
 ## Frame Encryption
 
-Both sides compute `sharedSecret = ECDH(E_priv, E_peer_pub)` (32 bytes), `ikm = sharedSecret ‖ scopePqPsk` (64 bytes), and `salt = SHA-256(Tb ‖ Ta)`, then derive:
+Both sides compute `sharedSecret = ECDH(E_priv, E_peer_pub)` (32 bytes), `salt = SHA-256(Tb ‖ Ta)`, and:
+- **Hybrid ML-KEM-1024 + P-256** (when `Ta` carries `mlKemAlg = "ML-KEM-1024"`): `ikm = sharedSecret ‖ mlKemShared ‖ scopePqPsk` (96 bytes)
+- **Classic fallback** (when either peer lacks `ML-KEM-1024`): `ikm = sharedSecret ‖ scopePqPsk` (64 bytes)
+
+Then both sides derive:
 - `K_c2h = HKDF(ikm, salt, "tlbx-link/v3/channel|c2h")`
 - `K_h2c = HKDF(ikm, salt, "tlbx-link/v3/channel|h2c")`
 - `K_bulk = HKDF(ikm, salt, "tlbx-link/v3/channel|h2c-bulk")`
 
-Confidentiality combines ephemeral P-256 ECDH + WebRTC DTLS (for per-session forward secrecy) with the 256-bit symmetric scope PSK (`scopePqPsk`) and `AES-256-GCM`. Post-quantum key encapsulation (ML-KEM-768/1024) is deferred until native WebCrypto browser support is available. Every DataChannel message after `authProof` is `AES-256-GCM(K, iv, frame)` with ciphertext and 16-byte tag concatenated, no AAD, and `iv = 0x00000000 ‖ uint64-big-endian(counter)`. Plaintext frames use the existing 13-byte-header `ConnectFrames` transport framing (max 65,536 bytes ciphertext).
+Because both `responderMlKemPub` (`Tb`) and `mlKemCiphertext` (`Ta`) are authenticated by ECDSA + HMAC-SHA-256 and hashed into `salt`, a MITM cannot silently strip ML-KEM-1024 between two capable peers. Every DataChannel message after `authProof` is `AES-256-GCM(K, iv, frame)` with ciphertext and 16-byte tag concatenated, no AAD, and `iv = 0x00000000 ‖ uint64-big-endian(counter)`. Plaintext frames use the existing 13-byte-header `ConnectFrames` transport framing (max 65,536 bytes ciphertext).
 
 ## Session Resumption
 

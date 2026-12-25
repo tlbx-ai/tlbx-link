@@ -220,7 +220,7 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     stream.announced = true;
     post({
       type: 'connected',
-      workspace: { name: peer.name, path: link.tunnel.path ?? 'unknown', detailsAvailable: true, details: { verified: true, signaling: 'v3' } },
+      workspace: { name: peer.name, path: link.tunnel.path ?? 'unknown', detailsAvailable: true, details: { verified: true, signaling: 'v3', kem: link.tunnel.kem ?? 'P-256' } },
     });
     // Some desktop sleeps leave the document visible and emit no resume event.
     // Check the wall clock on the existing keepalive timer, without sending

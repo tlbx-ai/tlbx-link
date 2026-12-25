@@ -11,7 +11,7 @@ Access pages use the public origin (e.g. `lnk.tlbx.ai`), the trusted tlbx UI use
 ## Link v3 Security & UX
 
 - **Local key ownership:** Scope admin and device `P-256` keys are generated locally in the browser or host (`non-extractable` WebCrypto / OS secret storage). Zero private keys are ever sent to the server.
-- **End-to-end encrypted tunnel:** `P-256 ECDH ‖ 256-bit scope PSK` → `HKDF-SHA-256` → `AES-256-GCM`, authenticated with dual `ECDSA + HMAC-SHA-256` peer proofs.
+- **Best-match hybrid E2EE tunnel:** Negotiates `ML-KEM-1024 + P-256 ECDH ‖ 256-bit scope PSK` → `HKDF-SHA-256` → `AES-256-GCM` whenever both browser (e.g. Chrome/Edge 155+) and host OS (`.NET 11` native `MLKem`) support `ML-KEM-1024` (shown in green), and falls back automatically to classic `P-256 ECDH ‖ 256-bit scope PSK` otherwise (shown in yellow), authenticated with dual `ECDSA + HMAC-SHA-256` peer proofs.
 - **Zero-knowledge QR & 8-character pairing (`/api/v3/pairing`):** Ephemeral `P-256 ECDH` rendezvous (3-minute TTL, single-use) with compact QR codes (`https://lnk.tlbx.ai/p/XXXX-XXXX#<pubHash>`), cryptographic QR binding or 6-digit SAS verification, and **Key Courier** (`/c/XXXX-XXXX#<secret>`) for phone handoff without placing an Admin key on the phone.
 - **Temporary / Incognito sessions:** RAM-only browser sessions with server-enforced TTL and automatic `self-revoke` on tab close, plus instant remote termination from Trusted Devices & Sessions.
 - **Passkey Vault (WebAuthn PRF) & Idle Lock:** Optional client-side encrypted vault sync for 1-tap Incognito sign-in, tiered workspace inactivity lock, and browser session visibility (User-Agent summary, last seen time, IP and cached GeoIP location).

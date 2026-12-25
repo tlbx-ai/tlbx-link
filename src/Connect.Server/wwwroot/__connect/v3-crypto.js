@@ -1,5 +1,6 @@
 // tlbx Link v3 browser cryptography (docs/PROTOCOL.md).
-// Standard Web Crypto only: P-256 ECDSA, P-256 ECDH, HKDF-SHA-256, AES-256-GCM.
+// Standard Web Crypto: P-256 ECDSA, P-256 ECDH, HKDF-SHA-256, AES-256-GCM,
+// plus optional best-match ML-KEM-1024 (Chrome/Edge 155+ WebCrypto Modern Algorithms).
 const subtle = globalThis.crypto.subtle;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -7,6 +8,67 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 export const INVITE_PREFIX = 'tlbx-i3-';
 export const RECOVERY_PREFIX = 'tlbx-s3-';
 export const TAG_SIZE = 16;
+export const ML_KEM_1024_ALG = 'ML-KEM-1024';
+export const ML_KEM_1024_PUB_LEN = 1568;
+export const ML_KEM_1024_CT_LEN = 1568;
+export const ML_KEM_1024_SECRET_LEN = 32;
+
+let mlKem1024SupportPromise = null;
+
+export function detectMlKem1024Support() {
+  if (mlKem1024SupportPromise) return mlKem1024SupportPromise;
+  mlKem1024SupportPromise = (async () => {
+    try {
+      if (typeof subtle?.encapsulateBits !== 'function' || typeof subtle?.generateKey !== 'function') {
+        return false;
+      }
+      const pair = await subtle.generateKey(
+        { name: ML_KEM_1024_ALG },
+        false,
+        ['encapsulateBits', 'decapsulateBits'],
+      );
+      const rawPub = new Uint8Array(await subtle.exportKey('raw-public', pair.publicKey));
+      if (rawPub.byteLength !== ML_KEM_1024_PUB_LEN) return false;
+      const imported = await subtle.importKey(
+        'raw-public',
+        rawPub,
+        { name: ML_KEM_1024_ALG },
+        false,
+        ['encapsulateBits'],
+      );
+      const enc = await subtle.encapsulateBits({ name: ML_KEM_1024_ALG }, imported);
+      const ct = new Uint8Array(enc.ciphertext);
+      const ss = new Uint8Array(enc.sharedKey);
+      const ok = ct.byteLength === ML_KEM_1024_CT_LEN && ss.byteLength === ML_KEM_1024_SECRET_LEN;
+      ss.fill(0);
+      return ok;
+    } catch {
+      return false;
+    }
+  })();
+  return mlKem1024SupportPromise;
+}
+
+export async function encapsulateMlKem1024(peerPubBytes) {
+  if (!(peerPubBytes instanceof Uint8Array) || peerPubBytes.byteLength !== ML_KEM_1024_PUB_LEN) {
+    throw new Error('Invalid ML-KEM-1024 public key length.');
+  }
+  const peerKey = await subtle.importKey(
+    'raw-public',
+    peerPubBytes,
+    { name: ML_KEM_1024_ALG },
+    false,
+    ['encapsulateBits'],
+  );
+  const { ciphertext, sharedKey } = await subtle.encapsulateBits({ name: ML_KEM_1024_ALG }, peerKey);
+  const ctBytes = new Uint8Array(ciphertext);
+  const ssBytes = new Uint8Array(sharedKey);
+  if (ctBytes.byteLength !== ML_KEM_1024_CT_LEN || ssBytes.byteLength !== ML_KEM_1024_SECRET_LEN) {
+    ssBytes.fill(0);
+    throw new Error('Unexpected ML-KEM-1024 encapsulation output length.');
+  }
+  return { ciphertext: ctBytes, sharedKey: ssBytes };
+}
 
 export function b64u(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -203,10 +265,19 @@ export async function verifyPqMac(scopePqPskBytes, domainPrefix, payloadBytes, m
   }
 }
 
-export async function deriveV3ChannelCiphers(localEcdhPriv, peerEcdhPubBytes, scopePqPskBytes, tbBytes, taBytes) {
+export async function deriveV3ChannelCiphers(
+  localEcdhPriv,
+  peerEcdhPubBytes,
+  scopePqPskBytes,
+  tbBytes,
+  taBytes,
+  mlKemSharedBytes = null,
+) {
   const peerPub = await subtle.importKey('raw', peerEcdhPubBytes, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const sharedBits = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: peerPub }, localEcdhPriv, 256));
-  const ikm = concat(sharedBits, scopePqPskBytes);
+  const ikm = mlKemSharedBytes
+    ? concat(sharedBits, mlKemSharedBytes, scopePqPskBytes)
+    : concat(sharedBits, scopePqPskBytes);
   sharedBits.fill(0);
   const salt = await sha256(concat(tbBytes, taBytes));
   const baseKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);

@@ -4,12 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>tlbx Link</title>
-  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=57" />
-  <link rel="modulepreload" href="/__connect/v3-crypto.js?v=1" />
+  <link rel="modulepreload" href="/__connect/v3-superstructure.js?v=58" />
+  <link rel="modulepreload" href="/__connect/v3-crypto.js?v=2" />
   <link rel="modulepreload" href="/__connect/v3-store.js?v=1" />
   <link rel="modulepreload" href="/__connect/v3-security.js?v=47" />
   <link rel="modulepreload" href="/__connect/qr.js?v=1" />
-  <link rel="modulepreload" href="/__connect/v3-bridge.js?v=50" />
+  <link rel="modulepreload" href="/__connect/v3-bridge.js?v=51" />
   <link rel="modulepreload" href="/__connect/timings.js?v=1" />
   <link rel="preload" as="fetch" href="/api/config" crossorigin="anonymous" />
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -99,9 +99,19 @@
     .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
     .icon-btn:hover { background: var(--bg-hover); }
     .icon-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
-    .sec-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 4px 10px; font-size: 11px; cursor: pointer; }
+    .sec-btn { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 500; cursor: pointer; }
     .sec-btn:hover { color: var(--text); background: var(--bg-hover); }
-    .sec-popover { position: absolute; top: 52px; right: 20px; width: 380px; max-width: calc(100vw - 32px); background: var(--bg-dialog); border: 1px solid var(--border); border-radius: 10px; padding: 16px; z-index: 40; box-shadow: 0 12px 32px rgba(0,0,0,0.55); }
+    .sec-btn .sec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .sec-btn.pq { border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.12); color: #86efac; }
+    .sec-btn.pq:hover { background: rgba(34, 197, 94, 0.2); color: #bbf7d0; }
+    .sec-btn.pq .sec-dot { background: #22c55e; box-shadow: 0 0 7px rgba(34, 197, 94, 0.65); }
+    .sec-btn.classic { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #fcd34d; }
+    .sec-btn.classic:hover { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
+    .sec-btn.classic .sec-dot { background: #f59e0b; box-shadow: 0 0 7px rgba(245, 158, 11, 0.55); }
+    .sec-popover { position: absolute; top: 52px; right: 20px; width: 390px; max-width: calc(100vw - 32px); background: var(--bg-dialog); border: 1px solid var(--border); border-radius: 10px; padding: 16px; z-index: 40; box-shadow: 0 12px 32px rgba(0,0,0,0.55); }
+    .sec-popover-status { margin: 0 0 10px; padding: 8px 10px; border-radius: 7px; font-size: 12px; line-height: 1.4; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+    .sec-popover-status.pq { border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.09); color: #bbf7d0; }
+    .sec-popover-status.classic { border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.09); color: #fde68a; }
     .sec-popover h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; }
     .sec-popover ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     /* Modal */
@@ -146,13 +156,14 @@
         <button id="btn-new-scope" class="icon-btn" type="button">+ New Scope</button>
         <button id="btn-join-scope-open" class="icon-btn" type="button">Restore</button>
         <button id="btn-security-settings" class="icon-btn" type="button">Security</button>
-        <button id="btn-sec-info" class="sec-btn" type="button">End-to-End Encrypted ⓘ</button>
+        <button id="btn-sec-info" class="sec-btn" type="button"><span class="sec-dot"></span><span id="sec-btn-label">End-to-End Encrypted ⓘ</span></button>
       </div>
       <div id="sec-popover" class="sec-popover hidden">
         <h3>Link v3 Cryptography &amp; Trust Boundary</h3>
+        <div id="sec-popover-status" class="sec-popover-status">Checking browser WebCrypto capabilities…</div>
         <ul>
           <li><strong>Local key ownership:</strong> Scope admin and device P-256 keys are forged in your browser (<code>non-extractable</code> WebCrypto). Zero private keys leave this device.</li>
-          <li><strong>End-to-end encrypted tunnel:</strong> <code>P-256 ECDH</code> combined with a scope-local <code>256-bit PSK</code> via <code>HKDF-SHA-256</code> → <code>AES-256-GCM</code>, authenticated with dual <code>ECDSA + HMAC-SHA-256</code> peer proofs.</li>
+          <li><strong>Best-match hybrid tunnel:</strong> Negotiates <code>ML-KEM-1024 + P-256 ECDH</code> + scope-local <code>256-bit PSK</code> → <code>HKDF-SHA-256</code> → <code>AES-256-GCM</code> whenever both browser and host support ML-KEM-1024 (green), with automatic classic <code>P-256 ECDH + PSK</code> fallback (yellow).</li>
           <li><strong>Zero-knowledge relay:</strong> <code id="sec-origin-host">this Link server</code> observes only public keys, signed revocation epochs, ephemeral pairing public keys, and opaque ciphertext.</li>
           <li><strong>Temporary sessions:</strong> Guest/Incognito sessions keep keys strictly in RAM and self-revoke on close or TTL expiry.</li>
         </ul>
@@ -198,6 +209,6 @@
     </div>
   </div>
 
-  <script type="module" src="/__connect/v3-superstructure.js?v=57"></script>
+  <script type="module" src="/__connect/v3-superstructure.js?v=58"></script>
 </body>
 </html>
