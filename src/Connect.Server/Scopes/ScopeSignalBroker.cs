@@ -221,6 +221,11 @@ public sealed class ScopeSignalBroker(
                 peers = readyPeers
             }, JsonOptions));
 
+            if (auth.ConnectTarget is { } early && string.Equals(current.Kind, "browser", StringComparison.Ordinal))
+            {
+                await HandleConnectPeerCoreAsync(current, early.TargetNodeId, early.RequestId, relayOnly: false, responderRelayOnly: false, directOnly: early.DirectOnly);
+            }
+
             await BroadcastToScopeAsync(current.Key.ScopeId, excludeNodeId: current.Key.NodeId, new
             {
                 type = "peer_presence",
@@ -456,6 +461,17 @@ public sealed class ScopeSignalBroker(
         if (responderRelayOnly && directOnly)
         {
             await SendConnectErrorAsync(initiator, requestId, "invalid_transport_mode");
+            return;
+        }
+
+        await HandleConnectPeerCoreAsync(initiator, targetNodeId!, requestId, relayOnly, responderRelayOnly, directOnly);
+    }
+
+    private async Task HandleConnectPeerCoreAsync(NodeSocket initiator, string targetNodeId, string? requestId, bool relayOnly, bool responderRelayOnly, bool directOnly)
+    {
+        if (!LinkV3Protocol.IsHex32(targetNodeId) || string.Equals(targetNodeId, initiator.Key.NodeId, StringComparison.Ordinal))
+        {
+            await SendConnectErrorAsync(initiator, requestId, "invalid_target");
             return;
         }
 
@@ -746,7 +762,15 @@ public sealed class ScopeSignalBroker(
             if (!TryString(root, "scopeId", 32, out var scopeId)) return null;
             if (!TryString(root, "nodeId", 32, out var nodeId)) return null;
             if (!TryString(root, "nodeToken", 64, out var nodeToken)) return null;
-            return new AuthPayload(scopeId, nodeId, nodeToken);
+            EarlyConnectPayload? connectTarget = null;
+            if (root.TryGetProperty("connectTarget", out var ctEl) && ctEl.ValueKind == JsonValueKind.Object
+                && TryString(ctEl, "targetNodeId", 32, out var targetNodeId) && LinkV3Protocol.IsHex32(targetNodeId)
+                && TryString(ctEl, "requestId", 64, out var requestId) && !string.IsNullOrEmpty(requestId))
+            {
+                var directOnly = ctEl.TryGetProperty("directOnly", out var doEl) && doEl.ValueKind == JsonValueKind.True;
+                connectTarget = new EarlyConnectPayload(targetNodeId!, requestId!, directOnly);
+            }
+            return new AuthPayload(scopeId, nodeId, nodeToken, connectTarget);
         }
         finally
         {
@@ -876,7 +900,8 @@ public sealed class ScopeSignalBroker(
     }
 
     private readonly record struct NodeKey(string ScopeId, string NodeId);
-    private sealed record AuthPayload(string? ScopeId, string? NodeId, string? NodeToken);
+    private sealed record EarlyConnectPayload(string TargetNodeId, string RequestId, bool DirectOnly);
+    private sealed record AuthPayload(string? ScopeId, string? NodeId, string? NodeToken, EarlyConnectPayload? ConnectTarget = null);
     private sealed class NodeSocket(NodeKey key, string kind, SocketPeer peer)
     {
         public NodeKey Key { get; } = key;

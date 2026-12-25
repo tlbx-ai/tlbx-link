@@ -1,16 +1,16 @@
 // Link v3 Launcher & Scope Overview.
 // Overview handles scope provisioning, QR/code pairing, device visibility, and picking a computer.
 // Clicking an online computer transitions immediately to full-viewport tlbx workspace.html.
-import { connectionTiming } from './timings.js';
-import * as cryptoV3 from './v3-crypto.js';
-import * as store from './v3-store.js';
-import { renderQrSvg } from './qr.js';
+import { connectionTiming } from './timings.js?v=1';
+import * as cryptoV3 from './v3-crypto.js?v=1';
+import * as store from './v3-store.js?v=1';
+import { renderQrSvg } from './qr.js?v=1';
 import * as securityV3 from './v3-security.js?v=47';
 import {
   createWorkspaceSession,
   ConnectFrameReassembler,
   encodeConnectFrames,
-} from './v3-bridge.js?v=49';
+} from './v3-bridge.js?v=50';
 
 const origin = window.location.origin;
 const hostLabel = window.location.host || 'this Link server';
@@ -22,17 +22,31 @@ function setPageTitle(label) {
   document.title = clean || defaultPageTitle;
 }
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const wsOriginCacheKey = 'tlbx-link-v3:ws-origin';
+const deepLinkHintKey = 'tlbx-link-v3:deeplink-hints';
 async function fetchWorkspaceOrigin() {
+  let cached = null;
   try {
-    const response = await fetch('/api/config', { signal: AbortSignal.timeout(10000) });
-    if (!response.ok) return null;
-    const cfg = await response.json();
-    const versionEl = document.getElementById('app-version');
-    if (versionEl && typeof cfg.version === 'string' && cfg.version.trim()) {
-      versionEl.textContent = `v${cfg.version.trim().replace(/^v/i, '')}`;
-    }
-    return new URL(cfg.publicOrigin).origin === origin ? new URL(cfg.workspaceOrigin).origin : null;
-  } catch { return null; }
+    const raw = JSON.parse(localStorage.getItem(wsOriginCacheKey) || 'null');
+    if (raw && raw.publicOrigin === origin && typeof raw.workspaceOrigin === 'string') cached = raw.workspaceOrigin;
+  } catch {}
+  const live = (async () => {
+    try {
+      const response = await fetch('/api/config', { signal: AbortSignal.timeout(10000) });
+      if (!response.ok) return null;
+      const cfg = await response.json();
+      const versionEl = document.getElementById('app-version');
+      if (versionEl && typeof cfg.version === 'string' && cfg.version.trim()) {
+        versionEl.textContent = `v${cfg.version.trim().replace(/^v/i, '')}`;
+      }
+      if (new URL(cfg.publicOrigin).origin !== origin) return null;
+      const wsOrig = new URL(cfg.workspaceOrigin).origin;
+      try { localStorage.setItem(wsOriginCacheKey, JSON.stringify({ publicOrigin: origin, workspaceOrigin: wsOrig })); } catch {}
+      return wsOrig;
+    } catch { return null; }
+  })();
+  if (cached) { void live; return cached; }
+  return live;
 }
 
 let workspaceOrigin = fetchWorkspaceOrigin();
@@ -71,25 +85,74 @@ let emptyPairingState = null;
 let idleController = null;
 const recentDirect = 'tlbx-link-v3:recent-direct';
 
-// One short-lived routing hint per tab. Never use it to resolve a name,
-// identify a peer, reuse an ICE candidate or skip an authentication step.
+// Routing hints persisted in localStorage. Never used to skip peer cert,
+// revocation, or PQ-E2EE verification; only to avoid cold TURN allocations
+// and 1 extra signaling RTT on repeat connects.
+function safeLocalStorage() {
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
 function recentDirectPath(session) {
+  let raw = null;
+  let maxAge = 600000;
+  try { raw = sessionStorage.getItem(recentDirect); } catch {}
+  if (!raw) {
+    try {
+      raw = safeLocalStorage()?.getItem(recentDirect) ?? null;
+      maxAge = 86400000;
+    } catch {}
+  }
   try {
-    const hint = JSON.parse(sessionStorage.getItem(recentDirect));
+    const hint = JSON.parse(raw);
     const age = Date.now() - hint?.at;
-    if (age >= 0 && age < 600000 && hint.scopeId === session.scopeId && hint.nodeId === session.peerNodeId) return hint;
+    if (age >= 0 && age < maxAge && hint.scopeId === session.scopeId && hint.nodeId === session.peerNodeId) return hint;
   } catch { /* No usable hint. */ }
   return null;
 }
 
 function rememberPath(session) {
+  if (session?.signal?.hostPair) {
+    const value = JSON.stringify({
+      scopeId: session.scopeId, nodeId: session.peerNodeId, priority: session.signal.localPriority, at: Date.now(),
+    });
+    try { sessionStorage.setItem(recentDirect, value); } catch {}
+    try { safeLocalStorage()?.setItem(recentDirect, value); } catch {}
+  } else {
+    try { sessionStorage.removeItem(recentDirect); } catch {}
+    try { safeLocalStorage()?.removeItem(recentDirect); } catch {}
+  }
+}
+
+function deepLinkCacheKey(target) {
+  if (!target) return null;
+  return target.scopeSlug ? `${target.scopeSlug}/${target.boxSlug}` : target.boxSlug;
+}
+
+function getDeepLinkHint(target) {
+  const key = deepLinkCacheKey(target);
+  if (!key) return null;
   try {
-    if (session?.signal?.hostPair) {
-      sessionStorage.setItem(recentDirect, JSON.stringify({
-        scopeId: session.scopeId, nodeId: session.peerNodeId, priority: session.signal.localPriority, at: Date.now(),
-      }));
-    } else sessionStorage.removeItem(recentDirect);
-  } catch { /* Storage is optional. */ }
+    const map = JSON.parse(safeLocalStorage()?.getItem(deepLinkHintKey) || '{}');
+    const hint = map?.[key];
+    if (hint && typeof hint.scopeId === 'string' && typeof hint.nodeId === 'string') return hint;
+  } catch {}
+  return null;
+}
+
+function rememberDeepLinkHint(rt, peer) {
+  try {
+    const ls = safeLocalStorage();
+    if (!ls) return;
+    const path = getBoxDeepLinkPath(rt, peer);
+    const parsed = path ? parseDeepLink(path) : null;
+    const key = deepLinkCacheKey(parsed);
+    if (!key) return;
+    const map = JSON.parse(ls.getItem(deepLinkHintKey) || '{}');
+    map[key] = { scopeId: rt.entry.scopeId, nodeId: peer.nodeId, name: peer.name };
+    const slugKey = slugifyName(peer.name);
+    if (slugKey && slugKey !== key) map[slugKey] = map[key];
+    ls.setItem(deepLinkHintKey, JSON.stringify(map));
+  } catch {}
 }
 
 const $ = id => document.getElementById(id);
@@ -1190,7 +1253,7 @@ async function revokePeerNode(scopeId, targetNodeId) {
 }
 
 // --- Signaling & Presence (boxes only, no session list in Link UI) ---
-function connectScopeSocket(entry, failures = 0) {
+function connectScopeSocket(entry, failures = 0, earlyConnect = null) {
   const prev = scopeRuntimes.get(entry.scopeId);
   prev?.close();
 
@@ -1202,7 +1265,13 @@ function connectScopeSocket(entry, failures = 0) {
     const ws = new WebSocket(origin.replace(/^http/, 'ws') + '/ws/v3/node');
     sockets.add(ws);
     runtime.ws ??= ws;
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', scopeId: entry.scopeId, nodeId: entry.nodeId, nodeToken: entry.nodeToken }));
+    ws.onopen = () => {
+      const authMsg = { type: 'auth', scopeId: entry.scopeId, nodeId: entry.nodeId, nodeToken: entry.nodeToken };
+      if (earlyConnect && activeSession?.scopeId === entry.scopeId && activeSession.requestId === earlyConnect.requestId && !activeSession.signal) {
+        authMsg.connectTarget = earlyConnect;
+      }
+      ws.send(JSON.stringify(authMsg));
+    };
     // Apply presence changes after initial certificate checks, even on a busy scope.
     let messages = Promise.resolve();
     ws.onmessage = evt => {
@@ -1283,6 +1352,16 @@ async function handleScopeMessage(rt, msg) {
         .map(p => upsertPeer(rt, scopePubBytes, p)));
       if (scopeRuntimes.get(rt.entry.scopeId) !== rt || rt.ws.readyState !== WebSocket.OPEN) return;
       rt.readyReceived = true;
+      if (activeSession?.scopeId === rt.entry.scopeId && !activeSession.signal) {
+        const targetPeer = rt.peers.get(activeSession.peerNodeId);
+        if (!targetPeer) {
+          endSession(activeSession);
+          deepLinkConnecting = false;
+        } else if (!targetPeer.online) {
+          activeSession.requestId = null;
+          $('connect-status').textContent = `${targetPeer.name} is currently offline. Waiting for it to come online…`;
+        }
+      }
       renderOverview();
       tryResolveDeepLink();
       maybeWakeActiveSession(rt.entry.scopeId);
@@ -1836,7 +1915,7 @@ function armConnectWatchdog(session, rt, hostRelay) {
     // The signaling ping and tunnel probe started together. Count that time
     // once if both paths stayed silent, keeping a window for the fresh reply.
     if (rt.pendingPing) budget = Math.max(150, budget - Math.max(0, Date.now() - rt.pendingPing));
-  } else if (session.directHint && session.signal.pc.connectionState !== 'connected') budget = 1800;
+  } else if (session.directHint && session.signal.pc.connectionState !== 'connected') budget = 700;
   session.deadline = Date.now() + budget;
   session.connectWatchdog = setTimeout(() => {
     if (activeSession !== session || requestId !== session.requestId) return;
@@ -1924,6 +2003,9 @@ async function prepareWorkspace(session, peer) {
       if (activeSession !== session || !session.signal) return;
       connectionTiming('authenticated');
       rememberPath(session);
+      const rt = scopeRuntimes.get(session.scopeId);
+      const livePeer = rt?.peers.get(session.peerNodeId);
+      if (rt && livePeer) rememberDeepLinkHint(rt, livePeer);
       clearSessionTimers(session);
       session.requestId = null;
       session.needsReconnect = false;
@@ -1975,7 +2057,9 @@ function requestPeerTunnel(scopeId, peerNodeId, { updateHistory = true, hostRela
       probeTimeout: 700,
     };
     const opening = activeSession;
-    opening.prepared = prepareWorkspace(opening, peer).catch(() => failSession(opening, 'Could not open workspace. Please retry.'));
+    opening.prepared = prepareWorkspace(opening, peer)
+      .then(() => { if (activeSession === opening) opening.bridge?.premount(); })
+      .catch(() => failSession(opening, 'Could not open workspace. Please retry.'));
   }
   const session = activeSession;
   if (session.requestId || session.signal || session.failed) return;
@@ -2383,8 +2467,42 @@ window.addEventListener('popstate', () => {
     showOverview({ updateHistory: false });
   }
   const scopes = await store.listScopes();
-  await Promise.all(scopes.map(entry => ensureScopeFingerprint(entry)));
-  for (const entry of scopes) connectScopeSocket(entry);
+  // Start signaling immediately without blocking on overview fingerprint hashing.
+  const dlHint = deepLinkTarget ? getDeepLinkHint(deepLinkTarget) : null;
+  for (const entry of scopes) {
+    let earlyConnect = null;
+    if (dlHint && dlHint.scopeId === entry.scopeId && !activeSession) {
+      const requestId = crypto.randomUUID();
+      const hintPeer = { nodeId: dlHint.nodeId, name: dlHint.name || deepLinkTarget.raw || deepLinkTarget.boxSlug };
+      const directHint = recentDirectPath({ scopeId: entry.scopeId, peerNodeId: dlHint.nodeId });
+      deepLinkConnecting = true;
+      activeSession = {
+        scopeId: entry.scopeId,
+        peerNodeId: dlHint.nodeId,
+        bridge: null,
+        standing: null,
+        loaded: false,
+        needsReconnect: true,
+        retryAttempt: 0,
+        retryTimer: null,
+        connectWatchdog: null,
+        probeTimeout: 700,
+        startedAt: Date.now(),
+        requestId,
+        hostRelay: false,
+        directHint,
+      };
+      connectionTiming('selection');
+      setPageTitle(hintPeer.name);
+      const opening = activeSession;
+      opening.prepared = prepareWorkspace(opening, hintPeer)
+        .then(() => { if (activeSession === opening) opening.bridge?.premount(); })
+        .catch(() => failSession(opening, 'Could not open workspace. Please retry.'));
+      earlyConnect = { targetNodeId: dlHint.nodeId, requestId, directOnly: Boolean(directHint) };
+    }
+    connectScopeSocket(entry, 0, earlyConnect);
+  }
+  void Promise.all(scopes.map(entry => ensureScopeFingerprint(entry))).then(() => renderOverview());
   idleController = securityV3.createIdleController({
     isTemporary: hasAnyTemporaryScope,
     isActive: () => scopeRuntimes.size > 0,
@@ -2396,6 +2514,10 @@ window.addEventListener('popstate', () => {
   });
   renderOverview();
   tryResolveDeepLink();
+  if ('serviceWorker' in navigator) {
+    const swTimer = setTimeout(() => { navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {}); }, 1200);
+    swTimer.unref?.();
+  }
   if (pendingPairingLink) {
     const { code, expectedPubHash } = pendingPairingLink;
     pendingPairingLink = null;

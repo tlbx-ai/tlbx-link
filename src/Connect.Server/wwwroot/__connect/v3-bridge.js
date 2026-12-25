@@ -174,7 +174,10 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
   let pending = null;
   let stream = null;
   let graceTimer = null;
+  let premounted = false;
+  let earlyLoaded = false;
   const held = new Map();
+  const heldSockets = new Map();
 
   const resumable = () => !!stream?.token && !stream.broken;
   const post = (message, transfer = []) => { try { port?.postMessage(message, transfer); } catch {} };
@@ -241,7 +244,29 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
       stream.httpPendingQueue.push(message);
     }
     held.clear();
+    for (const entry of heldSockets.values()) {
+      clearTimeout(entry.timer);
+      const m = entry.open;
+      const surface = {
+        ...(m.surface ? { surface: m.surface } : {}),
+        ...(m.previewRouteKey ? { previewRouteKey: m.previewRouteKey } : {}),
+      };
+      sendEnvelope({
+        type: 'ws-open', id: m.id, path: m.path, protocols: m.protocols, ...surface,
+        ...(supportsGzip ? { acceptBodyEncoding: 'gzip' } : {}),
+      });
+      for (const queued of entry.messages) {
+        const qMeta = { type: 'ws-data', id: queued.id, binary: queued.binary === true, ...surface };
+        if (queued.rawData instanceof ArrayBuffer) sendEnvelope(qMeta, queued.rawData);
+        else sendEnvelope({ ...qMeta, data: queued.data });
+      }
+    }
+    heldSockets.clear();
     pumpHttpQueue();
+    if (earlyLoaded) {
+      earlyLoaded = false;
+      callbacks.onLoaded?.();
+    }
   };
 
   const waitDrain = link => new Promise((resolve, reject) => {
@@ -478,9 +503,18 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     held.set(message.id, { message, timer });
   };
 
+  const holdSocket = message => {
+    const timer = setTimeout(() => {
+      heldSockets.delete(message.id);
+      post({ type: 'ws-close', id: message.id, code: 1006, reason: 'Reconnecting to host…' });
+    }, HELD_REQUEST_MS);
+    heldSockets.set(message.id, { open: message, messages: [], timer });
+  };
+
   const onPortMessage = m => {
     if (m.type === 'workspace-loaded') {
       if (active?.connectedPosted) callbacks.onLoaded?.();
+      else if (premounted) earlyLoaded = true;
       return;
     }
     if (m.type === 'workspace-switch' || m.type === 'disconnect' || m.type === 'overview') {
@@ -495,6 +529,9 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     if (!stream?.announced || !(active || resumable())) {
       if (m.type === 'http' && ['GET', 'HEAD'].includes(m.method) && held.size < 128) holdRequest(m);
       else if (m.type === 'http') post({ type: 'http-error', id: m.id, message: 'Reconnecting to host…' });
+      else if (m.type === 'ws-open' && heldSockets.size < 32) holdSocket(m);
+      else if ((m.type === 'ws-data' || m.type === 'ws-send') && heldSockets.has(m.id)) heldSockets.get(m.id).messages.push(m);
+      else if (m.type === 'ws-close' && heldSockets.has(m.id)) { clearTimeout(heldSockets.get(m.id).timer); heldSockets.delete(m.id); }
       else if (m.type === 'ws-open') post({ type: 'ws-close', id: m.id, code: 1006, reason: 'Reconnecting to host…' });
       return;
     }
@@ -537,6 +574,7 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     port = evt.ports[0];
     port.onmessage = msgEvt => onPortMessage(msgEvt.data);
     port.start();
+    if (premounted && !active?.connectedPosted) post({ type: 'premount' });
     notifyConnected(active);
   };
   window.addEventListener('message', onWindowMessage);
@@ -545,6 +583,10 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
 
   return {
     attachTunnel,
+    premount() {
+      premounted = true;
+      if (port && !active?.connectedPosted) post({ type: 'premount' });
+    },
     probeHealth,
     /** Fields for the next authProof. An empty token asks the host for a new resumable session. */
     resumeOffer: () => resumable() ? { resume: stream.token, ack: stream.received } : { resume: '' },
@@ -567,6 +609,8 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
       clearTimeout(graceTimer);
       for (const { timer } of held.values()) clearTimeout(timer);
       held.clear();
+      for (const { timer } of heldSockets.values()) clearTimeout(timer);
+      heldSockets.clear();
       stream = null;
       post({ type: 'transport-closed', reason: 'Disconnected' });
       window.removeEventListener('message', onWindowMessage);

@@ -125,7 +125,9 @@ public static class ConnectApplication
                 + origins.WorkspaceOrigin + " " + origins.PreviewOrigin + "; frame-ancestors " + frameAncestors;
             if (http.Request.Path.StartsWithSegments("/api") || http.Request.Path.StartsWithSegments("/ws"))
             {
-                http.Response.Headers.CacheControl = "no-store";
+                http.Response.Headers.CacheControl = http.Request.Path == "/api/config"
+                    ? "public, max-age=300"
+                    : "no-store";
                 if (!localHealth && http.Request.Path != "/api/config" && !origins.IsPublic(http.Request.Host))
                 { http.Response.StatusCode = 404; return; }
                 if (!localHealth && !http.Request.IsHttps && !allowHttp)
@@ -161,7 +163,11 @@ public static class ConnectApplication
         {
             OnPrepareResponse = context =>
             {
-                context.Context.Response.Headers.CacheControl = "no-cache";
+                var hasVersionQuery = context.Context.Request.Query.ContainsKey("v")
+                    && context.Context.Request.Path.StartsWithSegments("/__connect");
+                context.Context.Response.Headers.CacheControl = hasVersionQuery
+                    ? "public, max-age=31536000, immutable"
+                    : "no-cache";
                 if (context.File.Name == "index.html" && settings.ResolveOrigins(context.Context.Request.Host) is { } origins
                     && origins.IsPublic(context.Context.Request.Host))
                 {

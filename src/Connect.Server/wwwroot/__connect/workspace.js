@@ -28,9 +28,19 @@ async function bounded(operation, message, milliseconds = 15000) {
 async function start() {
   if (!validId(connectionId) || !deviceId || window.parent === window) throw new Error('Öffne den Arbeitsplatz über tlbx Link.');
   const configReady = (async () => {
-    const response = await fetch('/api/config', { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error('Link-Konfiguration nicht erreichbar.');
-    const config = await response.json();
+    const cacheKey = 'tlbx-link-ws-config-v1';
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch {}
+    const refresh = fetch('/api/config', { signal: AbortSignal.timeout(15000) })
+      .then(async response => {
+        if (!response.ok) throw new Error('Link-Konfiguration nicht erreichbar.');
+        const cfg = await response.json();
+        try { localStorage.setItem(cacheKey, JSON.stringify(cfg)); } catch {}
+        return cfg;
+      });
+    const config = (cached && typeof cached.publicOrigin === 'string' && typeof cached.workspaceOrigin === 'string')
+      ? (refresh.catch(() => {}), cached)
+      : await refresh;
     parentOrigin = new URL(config.publicOrigin).origin;
     if (location.origin !== new URL(config.workspaceOrigin).origin) throw new Error('Ungültige Arbeitsplatz-Adresse.');
   })();
@@ -54,8 +64,20 @@ async function start() {
     navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); resolve(); }, { once: true });
   });
   const channel = new MessageChannel(); broker = channel.port1;
+  const mountHostFrame = () => {
+    if (hostFrame) return;
+    hostFrame = document.createElement('iframe'); hostFrame.title = 'tlbx';
+    hostFrame.allow = 'clipboard-read; clipboard-write; fullscreen; microphone; camera';
+    hostFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals';
+    hostFrame.src = `/remote/${encodeURIComponent(connectionId)}/`;
+    document.querySelector('#host').replaceChildren(hostFrame);
+  };
   broker.onmessage = event => {
     const message = event.data;
+    if (message.type === 'premount') {
+      mountHostFrame();
+      return;
+    }
     if (message.type === 'connected') {
       updateWorkspaceState(message.workspace);
       if (hostFrame && hostLoaded) {
@@ -63,11 +85,7 @@ async function start() {
         broker.postMessage({ type: 'workspace-loaded' });
         return;
       }
-      hostFrame = document.createElement('iframe'); hostFrame.title = 'tlbx';
-      hostFrame.allow = 'clipboard-read; clipboard-write; fullscreen; microphone; camera';
-      hostFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals';
-      hostFrame.src = `/remote/${encodeURIComponent(connectionId)}/`;
-      document.querySelector('#host').replaceChildren(hostFrame);
+      mountHostFrame();
     } else if (message.type === 'workspace-state') updateWorkspaceState(message);
     else if (message.type === 'http-head' || message.type === 'http-chunk') {
       const request = pending.get(message.id); if (!request) return;
