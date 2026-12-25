@@ -121,45 +121,52 @@ public sealed class ScopeSignalBroker(
             var remoteIpObj = http.Connection.RemoteIpAddress;
             var lastIp = GeoIpResolver.NormalizeIp(remoteIpObj);
             var lastUa = GeoIpResolver.SummarizeUserAgent(http.Request.Headers.UserAgent.ToString());
-            await db.ScopeNodes
-                .Where(x => x.ScopeId == auth.ScopeId && x.Id == auth.NodeId)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.LastSeenAt, nowUnix)
-                    .SetProperty(x => x.LastUserAgent, lastUa ?? nodeEntity.LastUserAgent)
-                    .SetProperty(x => x.LastIp, lastIp ?? nodeEntity.LastIp), http.RequestAborted);
             nodeEntity.LastSeenAt = nowUnix;
             if (lastUa is not null) nodeEntity.LastUserAgent = lastUa;
             if (lastIp is not null) nodeEntity.LastIp = lastIp;
 
-            if (remoteIpObj is not null && nodeEntity.Kind == "browser")
+            // Persist last-seen telemetry and optional GeoIP off the critical auth/connect path
+            // so SQLite write locks never stall WebSocket ready or 1-RTT peer_connect.
             {
                 var scopeIdCopy = auth.ScopeId!;
                 var nodeIdCopy = auth.NodeId!;
+                var kindCopy = nodeEntity.Kind;
+                var uaCopy = lastUa ?? nodeEntity.LastUserAgent;
+                var ipCopy = lastIp ?? nodeEntity.LastIp;
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        var location = await geoIp.ResolveLocationAsync(remoteIpObj, CancellationToken.None);
-                        if (string.IsNullOrWhiteSpace(location)) return;
-                        using var geoScope = scopes.CreateScope();
-                        var geoDb = geoScope.ServiceProvider.GetRequiredService<ConnectDbContext>();
-                        await geoDb.ScopeNodes
+                        using var metaScope = scopes.CreateScope();
+                        var metaDb = metaScope.ServiceProvider.GetRequiredService<ConnectDbContext>();
+                        await metaDb.ScopeNodes
                             .Where(x => x.ScopeId == scopeIdCopy && x.Id == nodeIdCopy)
-                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastLocation, location));
-                        await BroadcastToScopeAsync(scopeIdCopy, excludeNodeId: nodeIdCopy, new
+                            .ExecuteUpdateAsync(setters => setters
+                                .SetProperty(x => x.LastSeenAt, nowUnix)
+                                .SetProperty(x => x.LastUserAgent, uaCopy)
+                                .SetProperty(x => x.LastIp, ipCopy));
+                        if (remoteIpObj is not null && kindCopy == "browser")
                         {
-                            type = "peer_presence",
-                            scopeId = scopeIdCopy,
-                            nodeId = nodeIdCopy,
-                            kind = "browser",
-                            online = IsOnline(scopeIdCopy, nodeIdCopy),
-                            lastSeenAt = nowUnix,
-                            lastUserAgent = lastUa,
-                            lastIp,
-                            lastLocation = location
-                        });
+                            var location = await geoIp.ResolveLocationAsync(remoteIpObj, CancellationToken.None);
+                            if (string.IsNullOrWhiteSpace(location)) return;
+                            await metaDb.ScopeNodes
+                                .Where(x => x.ScopeId == scopeIdCopy && x.Id == nodeIdCopy)
+                                .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastLocation, location));
+                            await BroadcastToScopeAsync(scopeIdCopy, excludeNodeId: nodeIdCopy, new
+                            {
+                                type = "peer_presence",
+                                scopeId = scopeIdCopy,
+                                nodeId = nodeIdCopy,
+                                kind = "browser",
+                                online = IsOnline(scopeIdCopy, nodeIdCopy),
+                                lastSeenAt = nowUnix,
+                                lastUserAgent = lastUa,
+                                lastIp,
+                                lastLocation = location
+                            });
+                        }
                     }
-                    catch { /* Best-effort GeoIP enrichment */ }
+                    catch { /* Best-effort telemetry & GeoIP enrichment */ }
                 });
             }
 

@@ -2371,7 +2371,22 @@ async function startPeerWebRtc(rt, msg) {
   dc.onopen = () => { if (session.signal === sigState) connectionTiming('channel-open'); };
   dc.onclose = handleDisconnect;
   bulk.onclose = handleDisconnect;
+  // Pre-generate ephemeral P-256 ECDH keypair and derive scopePqPsk in parallel with ICE
+  // so authChallenge -> authProof completes immediately when the data channel opens.
+  const preCrypto = (async () => {
+    try {
+      const metaRaw = rt.entry.metaKeyB64 ? cryptoV3.fromB64u(rt.entry.metaKeyB64, 64) : null;
+      const [ecdh, scopePqPsk] = await Promise.all([
+        globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']),
+        metaRaw ? cryptoV3.deriveScopePqPsk(metaRaw, origin, rt.entry.scopeId) : Promise.resolve(null),
+      ]);
+      metaRaw?.fill(0);
+      const ecdhPubRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
+      return { ecdh, ecdhPubRaw, scopePqPsk };
+    } catch { return null; }
+  })();
   dc.onmessage = async evt => {
+    let scopePqPsk = null;
     try {
       const rawBuf = new Uint8Array(evt.data);
       const completed = authReassembler.push(rawBuf);
@@ -2384,9 +2399,14 @@ async function startPeerWebRtc(rt, msg) {
       const tbBytes = cryptoV3.fromB64u(env.data, 8192);
       const sig = cryptoV3.fromB64u(env.signature, 128);
       const peerPubBytes = cryptoV3.fromB64u(peer.nodePub, 128);
-      const metaRaw = cryptoV3.fromB64u(rt.entry.metaKeyB64, 64);
-      const scopePqPsk = await cryptoV3.deriveScopePqPsk(metaRaw, origin, rt.entry.scopeId);
-      metaRaw.fill(0);
+      const pre = await preCrypto;
+      if (pre?.scopePqPsk) {
+        scopePqPsk = pre.scopePqPsk;
+      } else {
+        const metaRaw = cryptoV3.fromB64u(rt.entry.metaKeyB64, 64);
+        scopePqPsk = await cryptoV3.deriveScopePqPsk(metaRaw, origin, rt.entry.scopeId);
+        metaRaw.fill(0);
+      }
       const [sigOk, macOk] = await Promise.all([
         cryptoV3.verifyDomain(peerPubBytes, 'tlbx-link/v3/responder|', tbBytes, sig),
         typeof env.mac === 'string' && cryptoV3.verifyPqMac(scopePqPsk, 'tlbx-link/v3/pq-responder|', tbBytes, cryptoV3.fromB64u(env.mac, 64)),
@@ -2398,8 +2418,8 @@ async function startPeerWebRtc(rt, msg) {
         failSession(session, 'Peer cryptographic verification failed.');
         return;
       }
-      const ecdh = await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-      const ecdhPubRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
+      const ecdh = pre?.ecdh || await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      const ecdhPubRaw = pre?.ecdhPubRaw || new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
       const taBytes = cryptoV3.utf8(JSON.stringify({
         initiatorEcdhPub: cryptoV3.b64u(ecdhPubRaw),
         nonce: cryptoV3.b64u(globalThis.crypto.getRandomValues(new Uint8Array(32))),
@@ -2411,6 +2431,7 @@ async function startPeerWebRtc(rt, msg) {
         cryptoV3.deriveV3ChannelCiphers(ecdh.privateKey, cryptoV3.fromB64u(tb.responderEcdhPub, 128), scopePqPsk, tbBytes, taBytes),
       ]);
       scopePqPsk.fill(0);
+      scopePqPsk = null;
 
       await session.prepared;
       if (session.signal !== sigState || !session.bridge) return;
@@ -2425,6 +2446,7 @@ async function startPeerWebRtc(rt, msg) {
       for (const frame of encodeConnectFrames(1, proofPayload)) dc.send(frame);
       connectionTiming('proof-sent');
     } catch {
+      scopePqPsk?.fill(0);
       handleDisconnect();
     }
   };

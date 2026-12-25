@@ -106,6 +106,7 @@ public static class ConnectApplication
             var db = scope.ServiceProvider.GetRequiredService<ConnectDbContext>();
             await db.Database.EnsureCreatedAsync();
             await db.EnsureV3SchemaAsync();
+            await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;");
         }
         app.UseForwardedHeaders();
         app.UseResponseCompression();
