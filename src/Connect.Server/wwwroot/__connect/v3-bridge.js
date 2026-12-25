@@ -514,7 +514,10 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
   const onPortMessage = m => {
     if (m.type === 'workspace-loaded') {
       if (active?.connectedPosted) callbacks.onLoaded?.();
-      else if (premounted) earlyLoaded = true;
+      else if (premounted) {
+        earlyLoaded = true;
+        callbacks.onPremountLoaded?.();
+      }
       return;
     }
     if (m.type === 'workspace-switch' || m.type === 'disconnect' || m.type === 'overview') {

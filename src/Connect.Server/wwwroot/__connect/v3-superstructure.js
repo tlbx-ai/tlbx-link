@@ -2021,6 +2021,10 @@ async function prepareWorkspace(session, peer) {
       if (activeSession === session && session.signal && (!dc || session.signal.dc === dc)) scheduleSessionReconnect(session);
     },
     onRecovered: dc => restoreStanding(session, dc),
+    onPremountLoaded: () => {
+      if (activeSession !== session || session.failed) return;
+      $('connect-overlay').classList.add('hidden');
+    },
     onLoaded: () => {
       if (activeSession !== session || session.needsReconnect) return;
       clearSessionTimers(session);
