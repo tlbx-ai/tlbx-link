@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v73';
+const CACHE = 'tlbx-connect-shell-v74';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -142,7 +142,10 @@ function buildWorkspaceHtmlResponse(rawBytes, baseHeaders, connectionId, deviceI
 }
 async function swrShellFetch(event, request) {
   const cache = await caches.open(CACHE).catch(() => null);
-  const key = request.mode === 'navigate' ? new Request(new URL('/', self.location.origin)) : request;
+  const url = new URL(request.url);
+  const key = request.mode === 'navigate'
+    ? new Request(new URL(url.pathname === '/workspace.html' || url.pathname === '/preview.html' ? url.pathname : '/', self.location.origin))
+    : request;
   const hit = cache ? await cache.match(key).catch(() => null) : null;
   const revalidate = fetch(new Request(request.mode === 'navigate' ? key : request, { cache: 'no-cache' })).then(response => {
     if (response.ok && cache) cache.put(key, response.clone()).catch(() => {});
