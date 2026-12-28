@@ -12,6 +12,6 @@ export function connectionTiming(phase) {
     performance.measure(prefix + 'startup', prefix + 'selection', prefix + phase);
     const marks = performance.getEntriesByType('mark').filter(entry => entry.name.startsWith(prefix));
     const start = marks[0].startTime;
-    console.info('[tlbx Link] Connection timings (ms)', Object.fromEntries(marks.map(entry => [entry.name.slice(prefix.length), Math.round(entry.startTime - start)])));
+    console.info('[tlbx Link] Connection timings (ms)', JSON.stringify(Object.fromEntries(marks.map(entry => [entry.name.slice(prefix.length), Math.round(entry.startTime - start)]))));
   }
 }

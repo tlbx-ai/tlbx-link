@@ -123,7 +123,19 @@ export function unpackBinaryEnvelope(payload) {
 const MAX_CONCURRENT_HTTP = 12;
 // The host keeps a detached session for 90 seconds. Give up slightly earlier.
 const RESUME_GRACE_MS = 75000;
-const HELD_REQUEST_MS = 8000;
+const HELD_REQUEST_MS = 15000;
+
+function httpPriority(path) {
+  if (typeof path !== 'string') return 1;
+  if (path.startsWith('/api/sessions') || path.startsWith('/api/bootstrap') ||
+      path.includes('/agent-control/') || path.startsWith('/api/settings') ||
+      path.startsWith('/locales/')) return 0;
+  if (path.startsWith('/api/cloud/') || path.startsWith('/api/system-health') ||
+      path.startsWith('/api/webpreview/') || path.startsWith('/api/browser/') ||
+      path.startsWith('/api/mods/') || path.startsWith('/api/ai/recordings') ||
+      path.startsWith('/api/connect/v3/diagnostics')) return 2;
+  return 1;
+}
 const MAX_UNACKED_BYTES = 64 * 1024 * 1024;
 const ACK_MESSAGES = 32;
 const ACK_BYTES = 64 * 1024;
@@ -242,7 +254,7 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     }, 1500);
     for (const { message, timer } of held.values()) {
       clearTimeout(timer);
-      stream.httpPendingQueue.push(message);
+      enqueueHttp(message);
     }
     held.clear();
     for (const entry of heldSockets.values()) {
@@ -330,6 +342,17 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
     }
     if (active) active.lastSentAt = Date.now();
     enqueueSend(active, version, bytes);
+  };
+
+  const enqueueHttp = m => {
+    const prio = httpPriority(m.path);
+    if (prio < 2 && stream.httpPendingQueue.length > 0) {
+      let insertAt = stream.httpPendingQueue.length;
+      while (insertAt > 0 && httpPriority(stream.httpPendingQueue[insertAt - 1].path) > prio) insertAt--;
+      stream.httpPendingQueue.splice(insertAt, 0, m);
+    } else {
+      stream.httpPendingQueue.push(m);
+    }
   };
 
   const pumpHttpQueue = () => {
@@ -544,7 +567,7 @@ export function createWorkspaceSession(workspaceOrigin, workspaceFrame, initialC
       ...(m.previewRouteKey ? { previewRouteKey: m.previewRouteKey } : {}),
     };
     if (m.type === 'http') {
-      stream.httpPendingQueue.push(m);
+      enqueueHttp(m);
       pumpHttpQueue();
     } else if (m.type === 'http-cancel') {
       const queuedIdx = stream.httpPendingQueue.findIndex(item => item.id === m.id);

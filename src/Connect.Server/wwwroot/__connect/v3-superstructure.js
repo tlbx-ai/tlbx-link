@@ -1,7 +1,7 @@
 // Link v3 Launcher & Scope Overview.
 // Overview handles scope provisioning, QR/code pairing, device visibility, and picking a computer.
 // Clicking an online computer transitions immediately to full-viewport tlbx workspace.html.
-import { connectionTiming } from './timings.js?v=1';
+import { connectionTiming } from './timings.js?v=2';
 import * as cryptoV3 from './v3-crypto.js?v=2';
 import * as store from './v3-store.js?v=1';
 import { renderQrSvg } from './qr.js?v=1';
@@ -10,7 +10,7 @@ import {
   createWorkspaceSession,
   ConnectFrameReassembler,
   encodeConnectFrames,
-} from './v3-bridge.js?v=51';
+} from './v3-bridge.js?v=52';
 
 const origin = window.location.origin;
 const hostLabel = window.location.host || 'this Link server';
@@ -197,6 +197,13 @@ function parseIceCandidateInfo(candidateLine) {
 function isUnroutableHostIp(ip) {
   if (!ip) return false;
   return /^fe[89ab][0-9a-f]:/i.test(ip) || /^169\.254\./.test(ip) || /^127\./.test(ip) || ip === '::1';
+}
+
+function isLowPriorityHostIp(ip) {
+  if (!ip) return false;
+  // Defer IPv6 ULA (fc00::/7, e.g. router ULA / Tailscale fd7a::) and CGNAT/Tailscale (100.64.0.0/10)
+  // briefly so LAN IPv4 / global IPv6 / STUN pairs check first without TURN 403 permission churn.
+  return /^f[cd][0-9a-f]{2}:/i.test(ip) || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
 }
 
 function splitSdpCandidates(sdp) {
@@ -2049,7 +2056,7 @@ function armConnectWatchdog(session, rt, hostRelay) {
   clearTimeout(session.connectWatchdog);
   // A broker reply costs one round trip. ICE and peer verification have a
   // separate budget, so a half-open signaling socket cannot consume both.
-  let budget = 4500;
+  let budget = 6500;
   if (!session.signal) {
     budget = rt.replyTimeout ?? 1800;
     // The signaling ping and tunnel probe started together. Count that time
@@ -2178,8 +2185,8 @@ async function prepareWorkspace(session, peer) {
     },
     onRecovered: dc => restoreStanding(session, dc),
     onPremountLoaded: () => {
-      if (activeSession !== session || session.failed) return;
-      $('connect-overlay').classList.add('hidden');
+      // Keep the premounted workspace warmed behind the connect overlay until
+      // the tunnel authenticates so cached empty shells never flash "No terminals open".
     },
     onLoaded: () => {
       if (activeSession !== session || session.needsReconnect) return;
@@ -2272,7 +2279,11 @@ async function startPeerWebRtc(rt, msg) {
   const replyMs = Date.now() - session.startedAt;
   rt.replyTimeout = Math.min(3000, Math.max(600, 6 * replyMs));
   const hostRelay = msg.relayOnly === true || session.hostRelay;
-  const pc = new RTCPeerConnection({ iceServers: msg.iceServers || [], iceTransportPolicy: msg.relayOnly ? 'relay' : 'all' });
+  const pc = new RTCPeerConnection({
+    iceServers: msg.iceServers || [],
+    iceTransportPolicy: msg.relayOnly ? 'relay' : 'all',
+    iceCandidatePoolSize: 2,
+  });
   const dc = pc.createDataChannel('tlbx', { ordered: true });
   dc.binaryType = 'arraybuffer';
   const bulk = pc.createDataChannel('tlbx-bulk', { ordered: true });
@@ -2304,8 +2315,8 @@ async function startPeerWebRtc(rt, msg) {
       return;
     }
     const batch = sigState.deferredRemote.splice(0);
-    // Feed routable candidates before link-local/APIPA fallbacks.
-    batch.sort((a, b) => Number(a.unroutable) - Number(b.unroutable));
+    // Feed routable candidates before overlay/ULA and link-local/APIPA fallbacks.
+    batch.sort((a, b) => a.rank - b.rank);
     for (const item of batch) {
       if (pc.remoteDescription) pc.addIceCandidate(item.cand).catch(() => {});
       else if (sigState.remoteCandidates.length < 128) sigState.remoteCandidates.push(item.cand);
@@ -2315,18 +2326,20 @@ async function startPeerWebRtc(rt, msg) {
     const info = parseIceCandidateInfo(cand.candidate);
     const isHost = info?.type === 'host';
     const unroutable = isHost && isUnroutableHostIp(info?.ip);
+    const lowPriority = isHost && !unroutable && isLowPriorityHostIp(info?.ip);
+    const rank = unroutable ? 2 : lowPriority ? 1 : 0;
     const preferredRemote = sigState.preferredRemote;
     if (preferredRemote && isHost) {
       if (info?.ip === preferredRemote) {
         sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 220);
       } else if (sigState.deferredRemote.length < 128) {
-        sigState.deferredRemote.push({ cand, unroutable });
+        sigState.deferredRemote.push({ cand, rank });
         sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 220);
         return;
       }
-    } else if (unroutable && sigState.deferredRemote.length < 128) {
-      sigState.deferredRemote.push({ cand, unroutable: true });
-      sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, 300);
+    } else if ((unroutable || lowPriority) && sigState.deferredRemote.length < 128) {
+      sigState.deferredRemote.push({ cand, rank });
+      sigState.remoteFlushTimer ??= setTimeout(sigState.flushRemoteCandidates, unroutable ? 300 : 220);
       return;
     }
     if (pc.remoteDescription) pc.addIceCandidate(cand).catch(() => {});
