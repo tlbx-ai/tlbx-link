@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v83';
+const CACHE = 'tlbx-connect-shell-v84';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -147,11 +147,17 @@ async function swrShellFetch(event, request) {
     ? new Request(new URL(url.pathname === '/workspace.html' || url.pathname === '/preview.html' ? url.pathname : '/', self.location.origin))
     : request;
   const hit = cache ? await cache.match(key).catch(() => null) : null;
-  const revalidate = fetch(new Request(request.mode === 'navigate' ? key : request, { cache: 'no-cache' })).then(response => {
+  // The workspace creates the outer sandbox. A stale copy would keep its old
+  // restrictions for the entire session, even after the preview has updated.
+  const workspace = request.mode === 'navigate' && url.pathname === '/workspace.html';
+  const revalidate = fetch(new Request(request.mode === 'navigate' ? key : request, {
+    cache: 'no-cache', signal: workspace && hit ? AbortSignal.timeout(2500) : undefined,
+  })).then(response => {
     if (response.ok && cache) cache.put(key, response.clone()).catch(() => {});
     return response;
   });
   if (hit) {
+    if (workspace) return revalidate.then(response => response.ok ? response : hit, () => hit);
     event.waitUntil(revalidate.catch(() => {}));
     return hit;
   }
