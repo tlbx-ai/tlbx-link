@@ -2056,7 +2056,7 @@ function armConnectWatchdog(session, rt, hostRelay) {
   clearTimeout(session.connectWatchdog);
   // A broker reply costs one round trip. ICE and peer verification have a
   // separate budget, so a half-open signaling socket cannot consume both.
-  let budget = 6500;
+  let budget = 4500;
   if (!session.signal) {
     budget = rt.replyTimeout ?? 1800;
     // The signaling ping and tunnel probe started together. Count that time
@@ -2185,8 +2185,8 @@ async function prepareWorkspace(session, peer) {
     },
     onRecovered: dc => restoreStanding(session, dc),
     onPremountLoaded: () => {
-      // Keep the premounted workspace warmed behind the connect overlay until
-      // the tunnel authenticates so cached empty shells never flash "No terminals open".
+      if (activeSession !== session || session.failed) return;
+      $('connect-overlay').classList.add('hidden');
     },
     onLoaded: () => {
       if (activeSession !== session || session.needsReconnect) return;
@@ -2279,11 +2279,7 @@ async function startPeerWebRtc(rt, msg) {
   const replyMs = Date.now() - session.startedAt;
   rt.replyTimeout = Math.min(3000, Math.max(600, 6 * replyMs));
   const hostRelay = msg.relayOnly === true || session.hostRelay;
-  const pc = new RTCPeerConnection({
-    iceServers: msg.iceServers || [],
-    iceTransportPolicy: msg.relayOnly ? 'relay' : 'all',
-    iceCandidatePoolSize: 2,
-  });
+  const pc = new RTCPeerConnection({ iceServers: msg.iceServers || [], iceTransportPolicy: msg.relayOnly ? 'relay' : 'all' });
   const dc = pc.createDataChannel('tlbx', { ordered: true });
   dc.binaryType = 'arraybuffer';
   const bulk = pc.createDataChannel('tlbx-bulk', { ordered: true });
