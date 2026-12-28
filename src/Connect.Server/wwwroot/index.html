@@ -80,8 +80,12 @@
     /* Full-viewport tlbx workspace */
     #workspace-view { position: fixed; inset: 0; background: var(--bg); z-index: 20; }
     #workspace-host { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
-    #connect-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: var(--bg); z-index: 25; }
-    #connect-overlay > img { animation: fade-reveal 0.25s ease 0.9s both; }
+    #connect-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--bg); z-index: 25; }
+    .connect-loader { position: relative; width: 60px; height: 60px; display: grid; place-items: center; animation: fade-reveal 0.2s ease 0.12s both; }
+    .connect-spinner { position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.12); border-top-color: rgba(255, 255, 255, 0.78); animation: connect-spin 0.85s linear infinite; will-change: transform; }
+    .connect-loader > img { display: block; opacity: 0.92; }
+    #connect-overlay:has(#connect-status:not(:empty)) .connect-spinner { display: none; }
+    @keyframes connect-spin { to { transform: rotate(360deg); } }
     #connect-status:empty { display: none; }
     #connect-actions { display: flex; gap: 8px; }
     #connect-actions a { text-decoration: none; color: var(--muted); padding: 6px 10px; }
@@ -175,7 +179,10 @@
 
   <div id="workspace-view">
     <div id="connect-overlay">
-      <img src="/__connect/tlbx-mark.svg" width="32" height="32" alt="tlbx Link" />
+      <div class="connect-loader">
+        <span class="connect-spinner" aria-hidden="true"></span>
+        <img src="/__connect/tlbx-mark.svg" width="30" height="30" alt="tlbx Link" />
+      </div>
       <div id="connect-status" role="status"></div>
       <div id="connect-actions">
         <a href="">Retry</a>
