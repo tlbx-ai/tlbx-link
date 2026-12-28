@@ -1,9 +1,9 @@
 /* This origin can route ONLY native preview capabilities. It never carries a
    main-workspace request, cookie or privileged workspace bridge. */
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-preview-shell-v46';
+const CACHE = 'tlbx-preview-shell-v47';
 const SHELL = ['/preview.html','/__connect/preview.js','/__connect/preview-bridge.js','/__connect/socket-bridge.js','/__connect/workspace.css'];
-SHELL.push(...['preview.js', 'preview-bridge.js', 'socket-bridge.js'].map(file => '/__connect/' + file + '?v=45'));
+SHELL.push(...['preview.js', 'preview-bridge.js', 'socket-bridge.js'].map(file => '/__connect/' + file + '?v=46'));
 const encoder = new TextEncoder();
 let cachedConfigPromise = null;
 function getPreviewConfig() {
@@ -16,7 +16,7 @@ function buildHtmlInjectionHeader(resultHeaders, config, connectionId, routeKey)
   if (new URL(config.previewOrigin).origin !== self.location.origin) throw new Error('Invalid preview origin');
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const route = encodeURIComponent(routeKey);
-  const script = `<script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=45"></script><script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/preview-bridge.js?v=45" data-connection="${connectionId}" data-route="${route}"></script>`;
+  const script = `<script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=46"></script><script nonce="${nonce}" referrerpolicy="no-referrer" src="/__connect/preview-bridge.js?v=46" data-connection="${connectionId}" data-route="${route}"></script>`;
   const policy = resultHeaders.get('content-security-policy');
   const nativeSandbox = 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads';
   const nativeSandboxes = new Set([nativeSandbox, nativeSandbox + ' allow-top-navigation-by-user-activation']);

@@ -68,7 +68,7 @@ async function start() {
     if (hostFrame) return;
     hostFrame = document.createElement('iframe'); hostFrame.title = 'tlbx';
     hostFrame.allow = 'clipboard-read; clipboard-write; fullscreen; microphone; camera';
-    hostFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals';
+    hostFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals allow-pointer-lock';
     hostFrame.src = `/remote/${encodeURIComponent(connectionId)}/`;
     document.querySelector('#host').replaceChildren(hostFrame);
   };

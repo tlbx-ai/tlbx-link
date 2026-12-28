@@ -21,7 +21,7 @@ async function start() {
     if (message.type === 'connected') {
       childFrame = document.createElement('iframe'); childFrame.title = 'App-Vorschau';
       childFrame.name = window.name;
-      childFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals';
+      childFrame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-modals allow-pointer-lock';
       childFrame.allow = 'clipboard-read; clipboard-write; microphone; camera; fullscreen';
       childFrame.src = `/p/${connectionId}/${encodeURIComponent(previewRouteKey)}${path.pathname}${path.search}${path.hash}`;
       childFrame.addEventListener('load', () => { document.querySelector('#loading').hidden = true; });

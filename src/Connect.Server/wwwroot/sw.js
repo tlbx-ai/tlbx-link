@@ -1,5 +1,5 @@
 function httpTimeout(body, slack = 0) { return 60000 + Math.ceil((body?.byteLength || 0) / 65536) * 1000 + slack; }
-const CACHE = 'tlbx-connect-shell-v82';
+const CACHE = 'tlbx-connect-shell-v83';
 const WORKSPACE_ASSETS = 'tlbx-connect-workspace-assets-v1';
 const ASSET_VERSION_HEADER = 'x-tlbx-asset-version';
 const ASSET_IMMUTABLE_HEADER = 'x-tlbx-asset-immutable';
@@ -32,10 +32,10 @@ const SHELL = [
   '/__connect/icon.png',
   '/__connect/tlbx-mark.svg',
   '/workspace.html',
-  '/__connect/workspace.js?v=47',
+  '/__connect/workspace.js?v=48',
   '/__connect/workspace.css?v=1',
-  '/__connect/bridge.js?v=48',
-  '/__connect/socket-bridge.js?v=47',
+  '/__connect/bridge.js?v=49',
+  '/__connect/socket-bridge.js?v=48',
   '/manifest.webmanifest',
 ];
 const TRUSTED_DOCUMENTS = new Set(['/', '/index.html', '/login.html', '/trust', '/trust.html', '/web-preview-popup.html', '/pdf/index.html']);
@@ -134,7 +134,7 @@ function buildWorkspaceHtmlResponse(rawBytes, baseHeaders, connectionId, deviceI
   resultHeaders.set('X-Content-Type-Options', 'nosniff');
   let html = new TextDecoder().decode(rawBytes);
   html = html.replace(/<link\b[^>]*\brel\s*=\s*["']manifest["'][^>]*>/gi, '');
-  const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=47"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=48" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
+  const script = `<script referrerpolicy="no-referrer" src="/__connect/socket-bridge.js?v=48"></script><script referrerpolicy="no-referrer" src="/__connect/bridge.js?v=49" data-connection="${connectionId}" data-device="${deviceId}" data-preview-origin="${previewOrigin}"></script>`;
   html = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, match => match + script) : script + html;
   const data = new TextEncoder().encode(html);
   resultHeaders.set('Content-Security-Policy', `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src 'self' blob: ${previewOrigin}; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${publicOrigin}`);
