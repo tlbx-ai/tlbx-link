@@ -10,7 +10,7 @@ import {
   createWorkspaceSession,
   ConnectFrameReassembler,
   encodeConnectFrames,
-} from './v3-bridge.js?v=52';
+} from './v3-bridge.js?v=53';
 
 const origin = window.location.origin;
 const hostLabel = window.location.host || 'this Link server';
@@ -122,6 +122,14 @@ function clearSessionTimers(session) {
   if (session.loadTimer) { clearTimeout(session.loadTimer); session.loadTimer = null; }
   if (session.retryTimer) { clearTimeout(session.retryTimer); session.retryTimer = null; }
   if (session.connectWatchdog) { clearTimeout(session.connectWatchdog); session.connectWatchdog = null; }
+}
+
+function cancelLocalProbe(session) {
+  const probe = session?.localProbe;
+  if (!probe) return;
+  session.localProbe = null;
+  clearTimeout(probe.connectTimer);
+  try { probe.ws?.close(); } catch {}
 }
 let deepLinkTarget = null;
 let deepLinkConnecting = false;
@@ -1475,6 +1483,8 @@ async function handleScopeMessage(rt, msg) {
         } else if (!targetPeer.online) {
           activeSession.requestId = null;
           $('connect-status').textContent = `${targetPeer.name} is currently offline. Waiting for it to come online…`;
+        } else if (targetPeer.localPort && targetPeer.certVerified && !rt.entry.revokedNodeIds?.includes(targetPeer.nodeId) && activeSession.requestId) {
+          startPeerLocalLoopback(rt, activeSession, targetPeer);
         }
       }
       renderOverview();
@@ -1590,6 +1600,11 @@ async function decryptPeerPresence(rt, peer, payloadB64) {
     if (summary?.os && !peer.os) peer.os = summary.os;
     if (typeof summary?.pqKem === 'string' && summary.pqKem) peer.pqKem = summary.pqKem;
     else if (summary && 'pqKem' in summary && !summary.pqKem) peer.pqKem = null;
+    if (Number.isInteger(summary?.localPort) && summary.localPort >= 1024 && summary.localPort <= 65535) {
+      peer.localPort = summary.localPort;
+    } else if (summary && 'localPort' in summary && !summary.localPort) {
+      peer.localPort = null;
+    }
   } catch {}
 }
 
@@ -1955,10 +1970,15 @@ function closeSignal(rt, connectionId) {
 }
 
 const isEstablished = session => !!session.signal && !session.requestId && !session.needsReconnect;
-const isUsable = signal => signal.dc.readyState === 'open' && !['failed', 'closed'].includes(signal.pc.connectionState);
+const isUsable = signal => signal.dc.readyState === 'open' && (signal.localOnly === true || !['failed', 'closed'].includes(signal.pc?.connectionState));
 
 function closePeer(signal) {
   if (!signal) return;
+  if (signal.localOnly) {
+    clearTimeout(signal.connectTimer);
+    try { signal.ws?.close(); } catch {}
+    return;
+  }
   clearTimeout(signal.candidateTimer);
   clearTimeout(signal.remoteFlushTimer);
   closeSignal(signal.rt, signal.connectionId);
@@ -1966,6 +1986,7 @@ function closePeer(signal) {
 }
 
 function releasePeer(session) {
+  cancelLocalProbe(session);
   const { signal, standing } = session;
   session.signal = null;
   session.standing = null;
@@ -1977,6 +1998,7 @@ function releasePeer(session) {
 // Leaving a computer on purpose. Tell the host first, so it does not keep the session.
 function endSession(session) {
   clearSessionTimers(session);
+  cancelLocalProbe(session);
   const { signal, standing, bridge } = session;
   const peers = [signal, standing].filter(Boolean);
   const live = standing ?? (isEstablished(session) ? signal : null);
@@ -2001,6 +2023,7 @@ function scheduleSessionReconnect(session, preferRelay = false) {
     preferRelay = false;
   }
   clearSessionTimers(session);
+  cancelLocalProbe(session);
   const signal = session.signal;
   session.signal = null;
   if (signal && isEstablished({ ...session, signal }) && isUsable(signal)) {
@@ -2157,6 +2180,7 @@ async function prepareWorkspace(session, peer) {
     onTunnelReady: () => {
       if (activeSession !== session || !session.signal) return;
       connectionTiming('authenticated');
+      cancelLocalProbe(session);
       const rt = scopeRuntimes.get(session.scopeId);
       const livePeer = rt?.peers.get(session.peerNodeId);
       if (rt && livePeer) rememberDeepLinkHint(rt, livePeer);
@@ -2257,7 +2281,243 @@ function requestPeerTunnel(scopeId, peerNodeId, { updateHistory = true, hostRela
   } catch {
     connectScopeSocket(rt.entry);
     scheduleSessionReconnect(session, hostRelay);
+    return;
   }
+  if (peer.localPort && !hostRelay) {
+    startPeerLocalLoopback(rt, session, peer);
+  }
+}
+
+function wrapLoopbackSocket(ws) {
+  const lowListeners = new Set();
+  const closeListeners = new Set();
+  let threshold = 16384;
+  let drainPoll = null;
+  const stopDrain = () => { if (drainPoll) { clearInterval(drainPoll); drainPoll = null; } };
+  const checkDrain = () => {
+    if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount <= threshold) {
+      stopDrain();
+      if (ws.readyState === WebSocket.OPEN) {
+        for (const fn of [...lowListeners]) { lowListeners.delete(fn); try { fn(); } catch {} }
+      }
+    }
+  };
+  const wrapper = {
+    binaryType: 'arraybuffer',
+    get readyState() {
+      return ws.readyState === WebSocket.OPEN ? 'open' : ws.readyState === WebSocket.CONNECTING ? 'connecting' : 'closed';
+    },
+    get bufferedAmount() { return ws.bufferedAmount; },
+    get bufferedAmountLowThreshold() { return threshold; },
+    set bufferedAmountLowThreshold(v) { threshold = Number(v) || 0; },
+    send(data) { ws.send(data); },
+    close() { stopDrain(); try { ws.close(); } catch {} },
+    set onmessage(fn) { ws.onmessage = fn; },
+    get onmessage() { return ws.onmessage; },
+    set onclose(fn) { wrapper._onclose = fn; },
+    get onclose() { return wrapper._onclose; },
+    addEventListener(type, fn) {
+      if (type === 'bufferedamountlow') {
+        lowListeners.add(fn);
+        if (ws.bufferedAmount <= threshold) queueMicrotask(checkDrain);
+        else drainPoll ??= setInterval(checkDrain, 10);
+      } else if (type === 'close') {
+        closeListeners.add(fn);
+      }
+    },
+    removeEventListener(type, fn) {
+      if (type === 'bufferedamountlow') {
+        lowListeners.delete(fn);
+        if (lowListeners.size === 0) stopDrain();
+      } else if (type === 'close') {
+        closeListeners.delete(fn);
+      }
+    },
+  };
+  ws.onclose = evt => {
+    stopDrain();
+    for (const fn of [...closeListeners]) { closeListeners.delete(fn); try { fn(evt); } catch {} }
+    wrapper._onclose?.(evt);
+  };
+  return wrapper;
+}
+
+function startPeerLocalLoopback(rt, session, peer) {
+  if (!peer?.localPort || session.localProbe || session.failed || isEstablished(session) || typeof WebSocket !== 'function') return;
+  if (!peer.certVerified || rt.entry.revokedNodeIds?.includes(peer.nodeId)) return;
+  const connId = crypto.randomUUID();
+  let ws;
+  try {
+    ws = new WebSocket(
+      `ws://127.0.0.1:${peer.localPort}/ws/connect-v3-local` +
+      `?scopeId=${encodeURIComponent(rt.entry.scopeId)}` +
+      `&nodeId=${encodeURIComponent(rt.entry.nodeId)}` +
+      `&connectionId=${encodeURIComponent(connId)}`,
+    );
+  } catch { return; }
+  ws.binaryType = 'arraybuffer';
+  const dc = wrapLoopbackSocket(ws);
+  const authReassembler = new ConnectFrameReassembler();
+  const localState = {
+    rt, connectionId: connId, session, localOnly: true, ws, dc,
+    path: 'direct', statsResolved: true, hostPair: false, verifying: false, won: false,
+  };
+  session.localProbe = localState;
+
+  const abandonProbe = () => {
+    clearTimeout(localState.connectTimer);
+    if (session.localProbe === localState) session.localProbe = null;
+    if (!localState.won) {
+      try { ws.close(); } catch {}
+    }
+  };
+
+  localState.connectTimer = setTimeout(abandonProbe, 1200);
+  ws.onerror = abandonProbe;
+  dc.onclose = () => {
+    clearTimeout(localState.connectTimer);
+    if (session.localProbe === localState) session.localProbe = null;
+    if (session.standing === localState) { dropStanding(session); return; }
+    if (localState.won && session.signal === localState) {
+      scheduleSessionReconnect(session, false);
+    }
+  };
+
+  const preCrypto = (async () => {
+    try {
+      const metaRaw = rt.entry.metaKeyB64 ? cryptoV3.fromB64u(rt.entry.metaKeyB64, 64) : null;
+      const [ecdh, scopePqPsk] = await Promise.all([
+        globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']),
+        metaRaw ? cryptoV3.deriveScopePqPsk(metaRaw, origin, rt.entry.scopeId) : Promise.resolve(null),
+      ]);
+      metaRaw?.fill(0);
+      const ecdhPubRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
+      return { ecdh, ecdhPubRaw, scopePqPsk };
+    } catch { return null; }
+  })();
+
+  dc.onmessage = async evt => {
+    let scopePqPsk = null;
+    try {
+      if (typeof evt.data === 'string') return;
+      const rawBuf = new Uint8Array(evt.data);
+      const completed = authReassembler.push(rawBuf);
+      if (!completed) return;
+      const env = JSON.parse(decoder.decode(completed.payload));
+      if (env.type !== 'authChallenge') return;
+      if (activeSession !== session || session.failed || isEstablished(session) || localState.verifying) {
+        abandonProbe();
+        return;
+      }
+      localState.verifying = true;
+
+      const tbBytes = cryptoV3.fromB64u(env.data, 16384);
+      const sig = cryptoV3.fromB64u(env.signature, 128);
+      const peerPubBytes = cryptoV3.fromB64u(peer.nodePub, 128);
+      const pre = await preCrypto;
+      if (pre?.scopePqPsk) {
+        scopePqPsk = pre.scopePqPsk;
+      } else {
+        const metaRaw = cryptoV3.fromB64u(rt.entry.metaKeyB64, 64);
+        scopePqPsk = await cryptoV3.deriveScopePqPsk(metaRaw, origin, rt.entry.scopeId);
+        metaRaw.fill(0);
+      }
+      const [sigOk, macOk] = await Promise.all([
+        cryptoV3.verifyDomain(peerPubBytes, 'tlbx-link/v3/responder|', tbBytes, sig),
+        typeof env.mac === 'string' && cryptoV3.verifyPqMac(scopePqPsk, 'tlbx-link/v3/pq-responder|', tbBytes, cryptoV3.fromB64u(env.mac, 64)),
+      ]);
+      const tb = JSON.parse(decoder.decode(tbBytes));
+      const validBinding = tb.scopeId === rt.entry.scopeId
+        && tb.connectionId === connId
+        && tb.initiatorFingerprint === `loopback:initiator:${connId}`
+        && tb.responderFingerprint === `loopback:responder:${connId}`;
+      if (!sigOk || !macOk || !validBinding) {
+        scopePqPsk.fill(0);
+        abandonProbe();
+        return;
+      }
+
+      const ecdh = pre?.ecdh || await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      const ecdhPubRaw = pre?.ecdhPubRaw || new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', ecdh.publicKey));
+      let mlKemShared = null;
+      let negotiatedKem = 'P-256';
+      const taObj = {
+        initiatorEcdhPub: cryptoV3.b64u(ecdhPubRaw),
+        nonce: cryptoV3.b64u(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+      };
+      if (tb.responderMlKemAlg === cryptoV3.ML_KEM_1024_ALG && typeof tb.responderMlKemPub === 'string') {
+        peer.pqKem = cryptoV3.ML_KEM_1024_ALG;
+        if (await cryptoV3.detectMlKem1024Support()) {
+          const peerKemPub = cryptoV3.fromB64u(tb.responderMlKemPub, 4096);
+          const kem = await cryptoV3.encapsulateMlKem1024(peerKemPub);
+          taObj.mlKemAlg = cryptoV3.ML_KEM_1024_ALG;
+          taObj.mlKemCiphertext = cryptoV3.b64u(kem.ciphertext);
+          mlKemShared = kem.sharedKey;
+          negotiatedKem = 'ML-KEM-1024+P-256';
+        }
+      }
+      peer.negotiatedKem = negotiatedKem;
+      const taBytes = cryptoV3.utf8(JSON.stringify(taObj));
+      const combined = cryptoV3.concat(tbBytes, taBytes);
+      let proofSig, proofMac, ciphers;
+      try {
+        [proofSig, proofMac, ciphers] = await Promise.all([
+          cryptoV3.signDomain(rt.entry.nodePriv, 'tlbx-link/v3/initiator|', combined),
+          cryptoV3.signPqMac(scopePqPsk, 'tlbx-link/v3/pq-initiator|', combined),
+          cryptoV3.deriveV3ChannelCiphers(ecdh.privateKey, cryptoV3.fromB64u(tb.responderEcdhPub, 128), scopePqPsk, tbBytes, taBytes, mlKemShared),
+        ]);
+      } finally {
+        mlKemShared?.fill(0);
+        scopePqPsk.fill(0);
+        scopePqPsk = null;
+      }
+
+      await session.prepared;
+      if (activeSession !== session || session.failed || isEstablished(session) || !session.bridge || ws.readyState !== WebSocket.OPEN) {
+        abandonProbe();
+        return;
+      }
+
+      // Same-machine loopback won the race: promote it and retire any in-flight WebRTC attempt.
+      clearTimeout(localState.connectTimer);
+      localState.won = true;
+      if (session.localProbe === localState) session.localProbe = null;
+      const prevWebRtc = session.signal;
+      session.signal = localState;
+      if (prevWebRtc && prevWebRtc !== localState) closePeer(prevWebRtc);
+
+      connectionTiming('webrtc-connected');
+      connectionTiming('channel-open');
+      console.info('[v3] selected ICE path:', peer.name, `loopback/tcp <-> 127.0.0.1:${peer.localPort}`);
+
+      const tunnel = {
+        dc, bulk: null, ciphers, path: 'direct', kem: negotiatedKem, probeTimeout: 1200,
+        details: {
+          source: '127.0.0.1',
+          target: `127.0.0.1:${peer.localPort}`,
+          sourceType: 'host',
+          targetType: 'host',
+          protocol: 'tcp',
+          dtlsState: 'connected',
+          tlsVersion: 'E2EE',
+          cipher: 'AES-256-GCM',
+          signaling: 'connected',
+        },
+      };
+      session.bridge.attachTunnel(tunnel);
+
+      const proofPayload = cryptoV3.utf8(JSON.stringify({
+        type: 'authProof', data: cryptoV3.b64u(taBytes),
+        signature: cryptoV3.b64u(proofSig), mac: cryptoV3.b64u(proofMac), binaryFrames: true,
+        ...session.bridge.resumeOffer(),
+      }));
+      for (const frame of encodeConnectFrames(1, proofPayload)) dc.send(frame);
+      connectionTiming('proof-sent');
+    } catch {
+      scopePqPsk?.fill(0);
+      abandonProbe();
+    }
+  };
 }
 
 async function startPeerWebRtc(rt, msg) {
