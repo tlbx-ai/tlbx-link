@@ -122,6 +122,8 @@ function clearSessionTimers(session) {
   if (session.loadTimer) { clearTimeout(session.loadTimer); session.loadTimer = null; }
   if (session.retryTimer) { clearTimeout(session.retryTimer); session.retryTimer = null; }
   if (session.connectWatchdog) { clearTimeout(session.connectWatchdog); session.connectWatchdog = null; }
+  if (session.webrtcDelayTimer) { clearTimeout(session.webrtcDelayTimer); session.webrtcDelayTimer = null; }
+  if (session.stableTimer) { clearTimeout(session.stableTimer); session.stableTimer = null; }
 }
 
 function cancelLocalProbe(session) {
@@ -2022,6 +2024,8 @@ function scheduleSessionReconnect(session, preferRelay = false) {
     rememberPath(null);
     preferRelay = false;
   }
+  const wasStable = session.connectedAt > 0 && (Date.now() - session.connectedAt) >= 5000;
+  session.connectedAt = 0;
   clearSessionTimers(session);
   cancelLocalProbe(session);
   const signal = session.signal;
@@ -2036,7 +2040,8 @@ function scheduleSessionReconnect(session, preferRelay = false) {
   session.requestId = null;
   session.needsReconnect = true;
   showConnecting();
-  const delays = [0, 180, 800, 2000, 4000];
+  if (!wasStable && session.retryAttempt === 0) session.retryAttempt = 1;
+  const delays = [0, 250, 800, 2000, 4000];
   const delay = delays[Math.min(session.retryAttempt++, delays.length - 1)];
   session.retryTimer = setTimeout(() => {
     session.retryTimer = null;
@@ -2187,7 +2192,11 @@ async function prepareWorkspace(session, peer) {
       clearSessionTimers(session);
       session.requestId = null;
       session.needsReconnect = false;
-      session.retryAttempt = 0;
+      session.connectedAt = Date.now();
+      session.stableTimer = setTimeout(() => {
+        session.stableTimer = null;
+        if (activeSession === session && isEstablished(session)) session.retryAttempt = 0;
+      }, 5000);
       if (session.signal.statsResolved) rememberPath(session);
       else session.signal.captureStats?.();
       if (!session.loaded) {
@@ -2236,8 +2245,11 @@ function requestPeerTunnel(scopeId, peerNodeId, { updateHistory = true, hostRela
       loaded: false,
       needsReconnect: false,
       retryAttempt: 0,
+      connectedAt: 0,
       retryTimer: null,
       connectWatchdog: null,
+      webrtcDelayTimer: null,
+      stableTimer: null,
       probeTimeout: 700,
     };
     const opening = activeSession;
@@ -2273,19 +2285,34 @@ function requestPeerTunnel(scopeId, peerNodeId, { updateHistory = true, hostRela
   session.hostRelay = hostRelay;
   session.directHint = hostRelay ? null : recentDirectPath(session);
   armConnectWatchdog(session, rt, hostRelay);
-  try {
-    const request = { type: 'connect_peer', requestId: session.requestId, targetNodeId: peerNodeId };
-    if (hostRelay) request.responderRelayOnly = true;
-    if (session.directHint) request.directOnly = true;
-    rt.ws.send(JSON.stringify(request));
-  } catch {
-    connectScopeSocket(rt.entry);
-    scheduleSessionReconnect(session, hostRelay);
-    return;
-  }
+  const expectedRequestId = session.requestId;
+  let connectPeerSent = false;
+  const sendConnectPeer = () => {
+    if (connectPeerSent) return;
+    if (session.webrtcDelayTimer) { clearTimeout(session.webrtcDelayTimer); session.webrtcDelayTimer = null; }
+    if (activeSession !== session || session.failed || session.requestId !== expectedRequestId || isEstablished(session) || session.signal) return;
+    connectPeerSent = true;
+    try {
+      const request = { type: 'connect_peer', requestId: expectedRequestId, targetNodeId: peerNodeId };
+      if (hostRelay) request.responderRelayOnly = true;
+      if (session.directHint) request.directOnly = true;
+      rt.ws.send(JSON.stringify(request));
+    } catch {
+      connectScopeSocket(rt.entry);
+      scheduleSessionReconnect(session, hostRelay);
+    }
+  };
   if (peer.localPort && !hostRelay) {
-    startPeerLocalLoopback(rt, session, peer);
+    // Give same-machine loopback a brief head start so local browser connections
+    // do not spawn an unnecessary WebRTC worker on the host. Remote clients get
+    // immediate TCP refusal on 127.0.0.1 and fall back to WebRTC without waiting.
+    startPeerLocalLoopback(rt, session, peer, sendConnectPeer);
+    if (session.localProbe) {
+      session.webrtcDelayTimer = setTimeout(sendConnectPeer, 120);
+      return;
+    }
   }
+  sendConnectPeer();
 }
 
 function wrapLoopbackSocket(ws) {
@@ -2342,7 +2369,7 @@ function wrapLoopbackSocket(ws) {
   return wrapper;
 }
 
-function startPeerLocalLoopback(rt, session, peer) {
+function startPeerLocalLoopback(rt, session, peer, onFailed = null) {
   if (!peer?.localPort || session.localProbe || session.failed || isEstablished(session) || typeof WebSocket !== 'function') return;
   if (!peer.certVerified || rt.entry.revokedNodeIds?.includes(peer.nodeId)) return;
   const connId = crypto.randomUUID();
@@ -2354,7 +2381,7 @@ function startPeerLocalLoopback(rt, session, peer) {
       `&nodeId=${encodeURIComponent(rt.entry.nodeId)}` +
       `&connectionId=${encodeURIComponent(connId)}`,
     );
-  } catch { return; }
+  } catch { onFailed?.(); return; }
   ws.binaryType = 'arraybuffer';
   const dc = wrapLoopbackSocket(ws);
   const authReassembler = new ConnectFrameReassembler();
@@ -2364,11 +2391,19 @@ function startPeerLocalLoopback(rt, session, peer) {
   };
   session.localProbe = localState;
 
+  let failedNotified = false;
+  const notifyFailed = () => {
+    if (failedNotified || localState.won) return;
+    failedNotified = true;
+    onFailed?.();
+  };
+
   const abandonProbe = () => {
     clearTimeout(localState.connectTimer);
     if (session.localProbe === localState) session.localProbe = null;
     if (!localState.won) {
       try { ws.close(); } catch {}
+      notifyFailed();
     }
   };
 
@@ -2380,7 +2415,9 @@ function startPeerLocalLoopback(rt, session, peer) {
     if (session.standing === localState) { dropStanding(session); return; }
     if (localState.won && session.signal === localState) {
       scheduleSessionReconnect(session, false);
+      return;
     }
+    notifyFailed();
   };
 
   const preCrypto = (async () => {
@@ -2480,6 +2517,7 @@ function startPeerLocalLoopback(rt, session, peer) {
 
       // Same-machine loopback won the race: promote it and retire any in-flight WebRTC attempt.
       clearTimeout(localState.connectTimer);
+      if (session.webrtcDelayTimer) { clearTimeout(session.webrtcDelayTimer); session.webrtcDelayTimer = null; }
       localState.won = true;
       if (session.localProbe === localState) session.localProbe = null;
       const prevWebRtc = session.signal;
